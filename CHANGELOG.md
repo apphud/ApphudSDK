@@ -1,6 +1,6 @@
 # Changelog
 
-## 4.8.0
+## 4.7.4
 
 - `Apphud.platform`, `PlatformProtocol` and `PlatformUserPropertyKeyDescribing` are now available to platform integrations through `@_spi(Platform) import ApphudSDK`. A plain `import ApphudSDK` sees no change.
 
