@@ -14,7 +14,7 @@ import Foundation
 import UserNotifications
 import SwiftUI
 
-internal let apphud_sdk_version = "4.7.4"
+internal let apphud_sdk_version = "4.8.0"
 
 public enum ApphudDeeplinkAttributionKind {
     case direct
