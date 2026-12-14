@@ -280,11 +280,15 @@ final class ApphudInternal: NSObject {
 
     // Web paywalls, see ApphudInternal+WebPaywall.swift.
     @MainActor internal var webPaywallReturnTask: Task<ApphudWebPaywallReturnResult, Never>?
+    /// One restore per token: the same link handled twice (by `handleOpen(url:)` and by the app) gets one answer.
+    @MainActor internal var webRestoreTasks: [String: Task<ApphudWebRestoreResult, Never>] = [:]
     @MainActor internal var webPaywallForegroundRefreshAt: Date?
     internal var webPaywallDefaults = UserDefaults.standard
     /// The pauses between the customer updates of a return link, in seconds; about the 15 s the page waits for the
     /// purchase itself.
     internal var webPaywallReturnDelays: [TimeInterval] = [1, 2, 4, 8]
+    /// After this many seconds of updates (registration not counted) a return link starts no further update.
+    internal var webPaywallReturnTimeout: TimeInterval = 20
     
     internal var isInitialized: Bool {
         httpClient != nil

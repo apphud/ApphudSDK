@@ -689,12 +689,18 @@ compatibility only; it never starts a payment.
   known by path (`ApphudWebLink`): `handleOpen(url:)` / `continueUserActivity` send no attribution
   for them. `/_apphud/return` refreshes the customer after 0, 1, 2, 4, 8 s until `isPremium`
   (`.success`, else `.pending` / `.failed`), one run at a time, reported to
-  `apphudDidFinishWebPaywallReturn`. `/_apphud/open/<key>?restore_token=` is a registration with
+  `apphudDidFinishWebPaywallReturn`; each update is one HTTP attempt (the loop is the retry), no
+  update starts after `webPaywallReturnTimeout` (20 s), and a logout or another user
+  (`receiptSessionGeneration`, the `.v2` response context, the `.v1` device id) ends it with
+  `.failed`. `/_apphud/open/<key>?restore_token=` is a registration with
   `from_web2web: true` and the token (both identity versions; `.v2` adopts the response's web user
-  as the email restore does); 422 codes map to `ApphudWebRestoreResult`: `restore_link_expired`
+  as the email restore does), one run per token (`webRestoreTasks`) whichever API takes the link;
+  422 codes map to `ApphudWebRestoreResult`: `restore_link_expired`
   with `meta.email` and `restore_link_sent` → `.checkEmail`, `restore_belongs_to_other_user` →
   `.belongsToOtherUser`, anything else → `.failed`; reported to `apphudDidFinishWebRestore`.
-  The token is redacted from request logs (`ApphudHttpClient.redactingSecrets`).
+  A failure's body is parsed even where a success goes to the decoder (`useDecoder` outside the
+  sandbox), so the 422 code survives App Store builds. The token is redacted from request logs
+  (`ApphudHttpClient.redactingSecrets`) and stripped from any URL sent to deep link attribution.
 - Eligibility (`+Eligibility.swift`): `checkIntroEligibilitiesSK2(productIds:)` — true
   by default, false for non-subscriptions or products with no configured intro offer,
   otherwise SK2 `subscription.isEligibleForIntroOffer`; `checkPromoEligibilitiesSK2(productIds:)`

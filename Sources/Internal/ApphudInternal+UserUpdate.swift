@@ -433,7 +433,8 @@ extension ApphudInternal {
     }
 
     @MainActor
-    internal func updateUser(fields: [String: Any], delay: Double = 0, responseContext: ApphudIdentityContext? = nil, callback: @escaping ApphudHTTPResponseCallback) {
+    /// `retry`: `nil` retries on the HTTP level except for the initial call.
+    internal func updateUser(fields: [String: Any], delay: Double = 0, responseContext: ApphudIdentityContext? = nil, retry: Bool? = nil, callback: @escaping ApphudHTTPResponseCallback) {
 
         let params = customerRequestParams(fields: fields)
         let sentIdentity = identity
@@ -448,7 +449,7 @@ extension ApphudInternal {
                 callback(false, nil, nil, ApphudError(message: "Registration canceled because the user changed"), 0, 0, 0)
                 return
             }
-            httpClient?.startRequest(path: .customers, params: params, method: .post, useDecoder: true, retry: !initialCall, requestID: initialCall ? initialRequestID : nil) { done, response, data, error, errorCode, duration, attempts in
+            httpClient?.startRequest(path: .customers, params: params, method: .post, useDecoder: true, retry: retry ?? !initialCall, requestID: initialCall ? initialRequestID : nil) { done, response, data, error, errorCode, duration, attempts in
                 let handleAuthenticationFailure = {
                     if  errorCode == 403 {
                         apphudLog("Unable to perform API requests, because your account has been suspended.", forceDisplay: true)

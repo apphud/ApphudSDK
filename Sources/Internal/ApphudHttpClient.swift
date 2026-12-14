@@ -473,13 +473,15 @@ public class ApphudHttpClient {
         }
     }
 
-    private func parseResponse(request: URLRequest, httpResponse: HTTPURLResponse, data: Data, parseJson: Bool) -> ApphudParsedResponse {
+    /// `parseJson` is for a success: a failure's body is always read, its 422 error code is the answer (the restore
+    /// codes of a web paywall link, for one), also where a success goes to a decoder.
+    internal func parseResponse(request: URLRequest, httpResponse: HTTPURLResponse, data: Data, parseJson: Bool) -> ApphudParsedResponse {
 
         let method = request.httpMethod ?? ""
         let code = httpResponse.statusCode
 
         let dictionary: [String: Any]?
-        if parseJson {
+        if parseJson || !(200..<300).contains(code) {
             dictionary = try? JSONSerialization.jsonObject(with: data, options: []) as? [String: Any]
         } else {
             dictionary = nil
@@ -532,11 +534,19 @@ public class ApphudHttpClient {
     }
 
     internal func parseError(_ dictionary: [String: Any]) -> Error {
-        if let errors = dictionary["errors"] as? [[String: Any]], let errorDict = errors.first, let errorMessage = errorDict["title"] as? String {
+        if let errors = dictionary["errors"] as? [[String: Any]], let errorDict = errors.first,
+           let errorMessage = errorDict["title"] as? String {
             let idString = errorDict["id"] as? String
 
             let error = ApphudError(message: (idString ?? "") + " " + errorMessage)
             error.apiErrorCode = errorDict["code"] as? String
+            error.apiErrorMeta = errorDict["meta"] as? [String: Any]
+            return error
+        } else if let errors = dictionary["errors"] as? [[String: Any]], let errorDict = errors.first,
+                  let code = errorDict["code"] as? String {
+            // No title: the code still tells the answer.
+            let error = ApphudError(message: "HTTP Request Failed: \(code)", code: 422)
+            error.apiErrorCode = code
             error.apiErrorMeta = errorDict["meta"] as? [String: Any]
             return error
         } else {

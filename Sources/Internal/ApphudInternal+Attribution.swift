@@ -308,7 +308,7 @@ extension ApphudInternal {
         var params: [String: Any] = self.identityParams()
         params["bundle_id"] = Bundle.main.bundleIdentifier ?? ""
         if let url {
-            params["url"] = url.absoluteString
+            params["url"] = ApphudWebLink.removingRestoreToken(from: url).absoluteString
         }
         return params
     }
@@ -325,6 +325,17 @@ extension ApphudInternal {
     /// Web attribution with its result as `(success, user)`, as `Apphud.attributeFromWeb(data:callback:)` reports it.
     @MainActor
     internal func tryWebAttribution(attributionData: [AnyHashable: Any], completion: @escaping (Bool, ApphudUser?) -> Void) {
+        if let token = attributionData[ApphudWebLink.restoreTokenKey] as? String, !token.isEmpty {
+            // One restore per token, whichever API takes the link.
+            Task { @MainActor in
+                if case .restored(let user) = await self.webRestore(attributionData: attributionData) {
+                    completion(true, user)
+                } else {
+                    completion(false, self.currentUser)
+                }
+            }
+            return
+        }
         webAttribution(attributionData: attributionData) { success, user, _ in
             completion(success, user)
         }
@@ -383,6 +394,11 @@ extension ApphudInternal {
         let params: [String: Any] = ["from_web2web": true, ApphudWebLink.restoreTokenKey: token]
         // Answered even when registration fails: the restore request then goes on its own.
         self.performWhenUserRegistered(allowFailure: true) {
+            // Answered on a logout before `Apphud.start` too, when no request is ever sent nor answered.
+            guard self.httpClient != nil else {
+                completion(false, self.currentUser, ApphudError(message: "Apphud SDK is not started"))
+                return
+            }
             if self.isIdentityV1 {
                 self.updateUser(fields: params) { (result, _, data, error, _, _, _) in
                     self.finishWebAttributionV1(result: result, data: data, error: error, completion: completion)

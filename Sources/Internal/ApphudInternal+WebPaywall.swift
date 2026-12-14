@@ -37,6 +37,17 @@ internal enum ApphudWebLink: Equatable {
         guard let token = items.first(where: { $0.name == restoreTokenKey })?.value, !token.isEmpty else { return nil }
         return token
     }
+
+    /// The link without its `restore_token`: a link the SDK does not know as a restore (another path) still never
+    /// takes the secret to deep link attribution.
+    static func removingRestoreToken(from url: URL) -> URL {
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let items = components.percentEncodedQueryItems,
+              items.contains(where: { $0.name == restoreTokenKey }) else { return url }
+        let kept = items.filter { $0.name != restoreTokenKey }
+        components.percentEncodedQueryItems = kept.isEmpty ? nil : kept
+        return components.url ?? url
+    }
 }
 
 /// The outcome of one customer update after a web paywall.
@@ -144,7 +155,9 @@ extension ApphudInternal {
 
         apphudLog("Back from a web paywall: updating the customer")
         Task { @MainActor in
-            _ = await self.refreshCustomerForWebPaywall()
+            if case .updated = await self.refreshCustomerForWebPaywall(), self.isPremium {
+                self.webPaywallURLIssuedAt = nil
+            }
         }
     }
 
@@ -180,11 +193,16 @@ extension ApphudInternal {
     }
 
     /// Updates the customer until the user has premium access: the page may have shown success before the purchase
-    /// reached Apphud, which a webhook then finishes. Pauses: `webPaywallReturnDelays`.
+    /// reached Apphud, which a webhook then finishes. Pauses: `webPaywallReturnDelays`; no update starts after
+    /// `webPaywallReturnTimeout`. A logout or another user ends it with `.failed`.
     @MainActor
     private func runWebPaywallReturn() async -> ApphudWebPaywallReturnResult {
         apphudLog("Back from a web paywall by its return link", forceDisplay: true)
+        // Taken before the wait: a logout while waiting answers the wait and is caught.
+        let generation = receiptSessionGeneration
         await waitForUserRegistration()
+        let context = userResponseContext()
+        let started = Date()
 
         var updated = false
         var lastError: Error?
@@ -192,9 +210,15 @@ extension ApphudInternal {
 
         for delay in [0] + webPaywallReturnDelays {
             if delay > 0 {
+                guard Date().timeIntervalSince(started) + delay <= webPaywallReturnTimeout else { break }
                 try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             }
-            switch await refreshCustomerForWebPaywall() {
+            guard isSameWebPaywallUser(generation: generation, context: context) else {
+                result = .failed(Self.webPaywallUserChanged)
+                break
+            }
+            // The loop is the retry: one attempt per update keeps the return near the time it waits for.
+            switch await refreshCustomerForWebPaywall(retry: false) {
             case .updated:
                 updated = true
                 if isPremium, let user = currentUser {
@@ -204,6 +228,9 @@ extension ApphudInternal {
                 lastError = error
             case .userChanged(let error):
                 result = .failed(error)
+            }
+            if result == nil, !isSameWebPaywallUser(generation: generation, context: context) {
+                result = .failed(Self.webPaywallUserChanged)
             }
             if result != nil { break }
         }
@@ -217,21 +244,42 @@ extension ApphudInternal {
         return final
     }
 
+    static var webPaywallUserChanged: ApphudError {
+        ApphudError(message: "The user changed while the customer was updated after a web paywall")
+    }
+
+    /// No logout and no other user since `generation` and `context` were taken. Identity version 1 has no context:
+    /// the generation changes at the end of its logout, the device id goes at its start.
+    @MainActor
+    private func isSameWebPaywallUser(generation: UUID, context: ApphudIdentityContext?) -> Bool {
+        receiptSessionGeneration == generation && isCurrentUserResponse(context) &&
+            (!isIdentityV1 || !currentDeviceID.isEmpty)
+    }
+
     /// One `POST /customers` whose response replaces the customer, as a registration does.
     @MainActor
-    internal func refreshCustomerForWebPaywall() async -> ApphudWebPaywallRefresh {
+    internal func refreshCustomerForWebPaywall(retry: Bool? = nil) async -> ApphudWebPaywallRefresh {
+        // Before `Apphud.start` an update is never sent nor answered.
+        guard httpClient != nil else { return .failed(ApphudError(message: "Apphud SDK is not started")) }
+        let generation = receiptSessionGeneration
         let context = userResponseContext()
+        guard isSameWebPaywallUser(generation: generation, context: context) else {
+            return .userChanged(Self.webPaywallUserChanged)
+        }
         let response: (Bool, Data?, Error?) = await withCheckedContinuation { continuation in
-            updateUser(fields: [:], responseContext: context) { done, _, data, error, _, _, _ in
+            updateUser(fields: [:], responseContext: context, retry: retry) { done, _, data, error, _, _, _ in
                 continuation.resume(returning: (done, data, error))
             }
         }
-        let changed = ApphudError(message: "The user changed while the customer was updated after a web paywall")
-        guard isCurrentUserResponse(context) else { return .userChanged(changed) }
+        guard isSameWebPaywallUser(generation: generation, context: context) else {
+            return .userChanged(Self.webPaywallUserChanged)
+        }
         guard response.0 else { return .failed(response.2 ?? ApphudError(message: "Failed to update the customer")) }
 
         let changes = await parseUser(data: response.1, context: context)
-        guard isCurrentUserResponse(context) else { return .userChanged(changed) }
+        guard isSameWebPaywallUser(generation: generation, context: context) else {
+            return .userChanged(Self.webPaywallUserChanged)
+        }
         notifyAboutUpdates(changes)
         return .updated
     }
@@ -274,11 +322,32 @@ extension ApphudInternal {
         return await webRestore(attributionData: data)
     }
 
-    /// A restore by token reports its result to the delegate too.
+    /// A restore by token reports its result to the delegate too, once: the same token restored again while the
+    /// first restore runs gets its result.
     @MainActor
     internal func webRestore(attributionData: [AnyHashable: Any]) async -> ApphudWebRestoreResult {
+        guard let token = attributionData[ApphudWebLink.restoreTokenKey] as? String, !token.isEmpty else {
+            return await runWebRestore(attributionData: attributionData)
+        }
+        if let task = webRestoreTasks[token] {
+            return await task.value
+        }
+        let task = Task { @MainActor in
+            let result = await self.runWebRestore(attributionData: attributionData)
+            self.delegate?.apphudDidFinishWebRestore(result)
+            return result
+        }
+        webRestoreTasks[token] = task
+        let result = await task.value
+        if webRestoreTasks[token] == task {
+            webRestoreTasks[token] = nil
+        }
+        return result
+    }
+
+    @MainActor
+    private func runWebRestore(attributionData: [AnyHashable: Any]) async -> ApphudWebRestoreResult {
         let email = (attributionData["email"] ?? attributionData["apphud_user_email"]) as? String
-        let byToken = (attributionData[ApphudWebLink.restoreTokenKey] as? String).map { !$0.isEmpty } ?? false
 
         let response: (Bool, ApphudUser?, Error?) = await withCheckedContinuation { continuation in
             webAttribution(attributionData: attributionData) { success, user, error in
@@ -291,9 +360,6 @@ extension ApphudInternal {
             result = .restored(user)
         } else {
             result = Self.webRestoreResult(error: response.2, email: email)
-        }
-        if byToken {
-            delegate?.apphudDidFinishWebRestore(result)
         }
         return result
     }

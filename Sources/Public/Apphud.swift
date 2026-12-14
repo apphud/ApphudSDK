@@ -1175,7 +1175,7 @@ final public class Apphud: NSObject {
 
     /**
      Handles the return from a web paywall: `https://<subdomain>.<landing domain>/_apphud/return?status=success`.
-     Updates the customer until the user has premium access, up to about 15 seconds.
+     Updates the customer until the user has premium access, up to about 20 seconds.
 
      `handleOpen(url:)` and `continueUserActivity(_:)` handle this link already and report to
      `ApphudDelegate.apphudDidFinishWebPaywallReturn(_:)`: call this method only when you route links on your own.

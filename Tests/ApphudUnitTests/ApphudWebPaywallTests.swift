@@ -6,6 +6,7 @@ private final class WebHTTPClient: ApphudHttpClient {
     struct Request {
         let path: ApphudEndpoint
         let params: [String: Any]
+        let retry: Bool
     }
     struct Answer {
         let success: Bool
@@ -23,7 +24,7 @@ private final class WebHTTPClient: ApphudHttpClient {
                                useDecoder: Bool = false, retry: Bool = false,
                                requestID: String? = nil, callback: ApphudHTTPResponseCallback?) {
         Task { @MainActor in
-            requests.append(Request(path: path, params: params ?? [:]))
+            requests.append(Request(path: path, params: params ?? [:], retry: retry))
             guard path == .customers, let answer = answers.count > 1 ? answers.removeFirst() : answers.first else {
                 callback?(true, nil, nil, nil, 200, 0, 0)
                 return
@@ -271,12 +272,113 @@ final class ApphudWebPaywallTests: XCTestCase {
         sdk.refreshAfterWebPaywallIfNeeded(firstActivation: false)
         let refreshed = await until { sdk.isPremium }
         XCTAssertTrue(refreshed)
+        let windowClosed = await until { sdk.webPaywallURLIssuedAt == nil }
+        XCTAssertTrue(windowClosed, "the purchase is there: no more refreshes on becoming active")
         sdk.refreshAfterWebPaywallIfNeeded(firstActivation: false)
         try await Task.sleep(nanoseconds: 200_000_000)
         XCTAssertEqual(client.customerRequests.count, 1, "at most one update every few seconds")
     }
 
+    func testReturnEndsOnALogout() async throws {
+        let (sdk, client, delegate) = try makeSDK()
+        sdk.webPaywallReturnDelays = [0.3, 0.3]
+        client.answers = [answer(premium: false)]
+
+        let task = Task { await sdk.handleWebPaywallReturn() }
+        let firstSent = await until { client.customerRequests.count == 1 }
+        XCTAssertTrue(firstSent)
+        sdk.receiptSessionGeneration = UUID() // what a logout does
+        let result = await task.value
+
+        guard case .failed = result else { return XCTFail("\(result)") }
+        XCTAssertEqual(client.customerRequests.count, 1, "no update for the user after the logout")
+        XCTAssertEqual(delegate.returns.count, 1)
+    }
+
+    func testReturnEndsOnALogoutOfIdentityVersion1() async throws {
+        let (sdk, client, _) = try makeSDK()
+        sdk.identityVersion = .v1
+        sdk.currentDeviceID = "DEVICE-1"
+        sdk.webPaywallReturnDelays = [0.3, 0.3]
+        client.answers = [answer(premium: false)]
+
+        let task = Task { await sdk.handleWebPaywallReturn() }
+        let firstSent = await until { client.customerRequests.count == 1 }
+        XCTAssertTrue(firstSent)
+        XCTAssertEqual(client.customerRequests.first?.params["device_id"] as? String, "DEVICE-1")
+        sdk.currentDeviceID = "" // the start of a version 1 logout
+        let result = await task.value
+
+        guard case .failed = result else { return XCTFail("\(result)") }
+        XCTAssertEqual(client.customerRequests.count, 1)
+    }
+
+    func testReturnOfIdentityVersion1FindsThePurchase() async throws {
+        let (sdk, client, _) = try makeSDK()
+        sdk.identityVersion = .v1
+        sdk.currentDeviceID = "DEVICE-1"
+        client.answers = [answer(premium: false), answer(premium: true)]
+
+        let result = await sdk.handleWebPaywallReturn()
+
+        guard case .success = result else { return XCTFail("\(result)") }
+        XCTAssertEqual(client.customerRequests.count, 2)
+    }
+
+    func testReturnStopsAtItsTimeoutAndDoesNotRetryEachUpdate() async throws {
+        let (sdk, client, _) = try makeSDK()
+        sdk.webPaywallReturnTimeout = 0
+        client.answers = [answer(premium: false)]
+
+        let result = await sdk.handleWebPaywallReturn()
+
+        guard case .pending = result else { return XCTFail("\(result)") }
+        XCTAssertEqual(client.customerRequests.count, 1)
+        XCTAssertEqual(client.customerRequests.first?.retry, false, "the loop is the retry")
+    }
+
+    func testNotStartedSDKAnswersAtOnce() async throws {
+        let (sdk, _, delegate) = try makeSDK()
+        sdk.httpClient = nil
+
+        guard case .failed = await sdk.refreshCustomerForWebPaywall() else { return XCTFail("a refresh") }
+        let result = await sdk.webRestore(attributionData: ["restore_token": "token"])
+        XCTAssertEqual(describe(result), "failed")
+        XCTAssertEqual(delegate.restores.count, 1)
+    }
+
     // MARK: - Restore
+
+    func testOneLinkTakenTwiceRestoresOnce() async throws {
+        let (sdk, client, delegate) = try makeSDK()
+        client.answers = [answer(premium: true, customerID: "buyer-customer", userID: "buyer")]
+        let link = URL(string: "https://app.aphd.cc/_apphud/open/key?restore_token=secret-token")!
+
+        sdk.handleOpenURL(link)
+        let result = await sdk.webRestore(url: link)
+        let callback: Bool = await withCheckedContinuation { continuation in
+            sdk.tryWebAttribution(attributionData: ["restore_token": "other-token"]) { success, _ in continuation.resume(returning: success) }
+        }
+
+        XCTAssertEqual(describe(result), "restored")
+        XCTAssertTrue(callback)
+        let tokens = client.customerRequests.compactMap { $0.params["restore_token"] as? String }
+        XCTAssertEqual(tokens, ["secret-token", "other-token"], "one request per token")
+        XCTAssertEqual(delegate.restores.map(describe), ["restored", "restored"], "one result per token, no failure")
+    }
+
+    func testAttributionNeverGetsARestoreToken() throws {
+        let (sdk, _, _) = try makeSDK()
+
+        let params = sdk.deeplinkAttributionParams(url: URL(string: "https://app.aphd.cc/_apphud/open?restore_token=secret&utm=a%20b")!)
+        XCTAssertEqual(params["url"] as? String, "https://app.aphd.cc/_apphud/open?utm=a%20b")
+
+        let only = sdk.deeplinkAttributionParams(url: URL(string: "myapp://_apphud/open/key?restore_token=secret")!)
+        XCTAssertEqual(only["url"] as? String, "myapp://_apphud/open/key")
+
+        let plain = sdk.deeplinkAttributionParams(url: URL(string: "https://app.aphd.cc/promo?aph_user_id=web")!)
+        XCTAssertEqual(plain["url"] as? String, "https://app.aphd.cc/promo?aph_user_id=web")
+    }
 
     func testRestoreByTokenAdoptsThePurchaseCustomer() async throws {
         let (sdk, client, delegate) = try makeSDK()
@@ -370,6 +472,25 @@ final class ApphudWebPaywallTests: XCTestCase {
         XCTAssertEqual(apphudError.apiErrorCode, "restore_link_expired")
         XCTAssertEqual(apphudError.apiErrorMeta?["email"] as? String, "j***@gmail.com")
         XCTAssertEqual(apphudError.localizedDescription, "restore_token expired")
+    }
+
+    /// An App Store build hands a customer response to the decoder, not to JSON: a 422 still keeps its code.
+    func testFailureKeepsItsCodeWhereASuccessGoesToTheDecoder() throws {
+        let url = try XCTUnwrap(URL(string: "https://api.example.com/v1/customers"))
+        let request = URLRequest(url: url)
+        let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 422, httpVersion: nil, headerFields: nil))
+        let body = try JSONSerialization.data(withJSONObject: ["errors": [["id": "restore_token", "title": "expired", "code": "restore_link_expired",
+                                                                         "meta": ["email": "j***@gmail.com"]]]])
+
+        let parsed = ApphudHttpClient.shared.parseResponse(request: request, httpResponse: response, data: body, parseJson: false)
+
+        let error = try XCTUnwrap(parsed.3 as? ApphudError)
+        XCTAssertEqual(error.apiErrorCode, "restore_link_expired")
+        XCTAssertEqual(describe(ApphudInternal.webRestoreResult(error: error, email: nil)), "checkEmail(j***@gmail.com)")
+
+        let untitled = try JSONSerialization.data(withJSONObject: ["errors": [["code": "restore_belongs_to_other_user"]]])
+        let second = ApphudHttpClient.shared.parseResponse(request: request, httpResponse: response, data: untitled, parseJson: false)
+        XCTAssertEqual((second.3 as? ApphudError)?.apiErrorCode, "restore_belongs_to_other_user", "no title, the code still counts")
     }
 
     // MARK: - Helpers
