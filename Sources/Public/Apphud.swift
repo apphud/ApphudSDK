@@ -1004,6 +1004,7 @@ final public class Apphud: NSObject {
     /**
         Web-to-Web flow only. Attempts to attribute the user with the provided attribution data.
         If the `data` parameter contains either `aph_user_id`, `apphud_user_id`,  `email` or `apphud_user_email`, the SDK will submit this information to the Apphud server.
+        With `restore_token` (from the one-time restore link of a web paywall purchase email) the SDK restores that purchase: prefer `attributeFromWeb(url:)`, which also tells "check your email" from a failure.
         `.v2`: with a user ID, the SDK identifies as that web user, as `updateUserID` does. With an email, the server looks up the web user, and the SDK identifies as it if found. `.v1`: the server will return a restored web user if found; otherwise, the callback will return `false`.
      
         __Important:__ If the callback returns `true`, it doesn't mean the user has premium access, you should still call `Apphud.hasPremiumAccess()`.
@@ -1020,6 +1021,42 @@ final public class Apphud: NSObject {
     @MainActor
     public static func attributeFromWeb(data: [AnyHashable: Any], callback: @escaping (Bool, ApphudUser?) -> Void) {
         ApphudInternal.shared.tryWebAttribution(attributionData: data, completion: callback)
+    }
+
+    /**
+     Web-to-Web and web paywalls. Restores a web purchase on this device, as `attributeFromWeb(data:callback:)` does,
+     with a result that tells the user what to do next.
+
+     - parameter data: `restore_token` (a web paywall purchase), `aph_user_id` / `apphud_user_id`, or `email` /
+       `apphud_user_email`. To restore a web paywall purchase on a new device, ask the user for the purchase email and
+       pass it here: Apphud sends a one-time restore link to that email (`.checkEmail`).
+     - Returns: `.restored` with the updated user (check `Apphud.hasPremiumAccess()` for the access), `.checkEmail`,
+       `.belongsToOtherUser`, or `.failed`.
+     */
+    @MainActor
+    public static func attributeFromWeb(data: [AnyHashable: Any]) async -> ApphudWebRestoreResult {
+        await ApphudInternal.shared.webRestore(attributionData: data)
+    }
+
+    /**
+     Web paywalls. Restores a web purchase by the link that opened the app: the one-time restore link of the purchase
+     email, `https://<subdomain>.<landing domain>/_apphud/open/<store key>?restore_token=…`, or a Web-to-Web link with
+     `aph_user_id`.
+
+     `handleOpen(url:)` and `continueUserActivity(_:)` restore by such a link themselves and report to
+     `ApphudDelegate.apphudDidFinishWebRestore(_:)`: call this method only when you route links on your own.
+
+     The link expires an hour after it was sent and works once: on another device, or later, the result is
+     `.checkEmail`, and Apphud sends a new link to the purchase email. Opening it again on the same device restores
+     again. Never log the link or send it anywhere: it gives access to the purchase.
+
+     - parameter url: The link that opened the app.
+     - Returns: `.restored` with the updated user, `.checkEmail` (tell the user to open the new link from the email on
+       this device), `.belongsToOtherUser` (the purchase is another signed-in user's), or `.failed`.
+     */
+    @MainActor
+    public static func attributeFromWeb(url: URL) async -> ApphudWebRestoreResult {
+        await ApphudInternal.shared.webRestore(url: url)
     }
     
     /**
@@ -1054,6 +1091,10 @@ final public class Apphud: NSObject {
      Call this from `application(_:open:options:)`.
      This method may be called multiple times during app lifecycle.
      Attribution result is delivered via deep link handler callback.
+
+     Web paywall links are handled by the SDK and get no attribution: a return from a web paywall
+     (`/_apphud/return`, reported to `ApphudDelegate.apphudDidFinishWebPaywallReturn(_:)`) and the one-time restore
+     link of a purchase email (`/_apphud/open/…?restore_token=…`, reported to `ApphudDelegate.apphudDidFinishWebRestore(_:)`).
      */
     public static func handleOpen(url: URL) {
         ApphudInternal.shared.handleOpenURL(url)
@@ -1096,12 +1137,68 @@ final public class Apphud: NSObject {
      Call this from `application(_:continue:restorationHandler:)`.
      This method may be called multiple times during app lifecycle.
      Attribution result is delivered via deep link handler callback.
+
+     Universal links of web paywalls are handled as in `handleOpen(url:)`.
      */
     public static func continueUserActivity(_ userActivity: NSUserActivity) {
         guard userActivity.activityType == NSUserActivityTypeBrowsingWeb,
               let url = userActivity.webpageURL else { return }
         
         handleOpen(url: url)
+    }
+
+    // MARK: - Web Paywalls
+
+    /**
+     The address of the placement's web paywall, to open in the external browser (`UIApplication.shared.open(_:)`),
+     not in a web view: Apple Pay does not work there.
+
+     The page is hosted by Apphud and takes the payment with Stripe or Paddle. It sends the paywall events itself,
+     so do not call `paywallShown(_:)` for it. After the payment, its button returns the user to the app through the
+     universal link of your deeplink subdomain: pass the link to `handleOpen(url:)` / `continueUserActivity(_:)`, or
+     to `handleWebPaywallReturn(url:completion:)`.
+
+     For an hour after this call, the SDK also updates the customer each time the app becomes active, so the
+     purchase shows when the user comes back on their own.
+
+     Build the URL right before you open it: it names the current customer, which changes on logout and on a restore.
+
+     - parameter placement: The placement whose paywall is a web paywall (`placement.isWebPaywall`).
+     - parameter debug: `true` asks for a sandbox purchase. Apphud grants it only to the test users of the
+       Web2Web store's settings (by `Apphud.userID()`); everyone else buys in production.
+     - Returns: `nil` when the placement has no web paywall, or before Apphud has loaded the user.
+     */
+    @MainActor
+    public static func webPaywallURL(placement: ApphudPlacement, debug: Bool = false) -> URL? {
+        ApphudInternal.shared.webPaywallURL(placement: placement, debug: debug)
+    }
+
+    /**
+     Handles the return from a web paywall: `https://<subdomain>.<landing domain>/_apphud/return?status=success`.
+     Updates the customer until the user has premium access, up to about 15 seconds.
+
+     `handleOpen(url:)` and `continueUserActivity(_:)` handle this link already and report to
+     `ApphudDelegate.apphudDidFinishWebPaywallReturn(_:)`: call this method only when you route links on your own.
+
+     - parameter url: A link that opened the app. Any host: the SDK knows the link by its path.
+     - parameter completion: The result: `.success` with premium access, `.pending` when the purchase is not in
+       Apphud yet (it comes with a later update), `.failed`. The delegate gets it too.
+     - Returns: `true` when the link is a web paywall return: do not route it in your app.
+     */
+    @MainActor @discardableResult
+    public static func handleWebPaywallReturn(url: URL, completion: ((ApphudWebPaywallReturnResult) -> Void)?) -> Bool {
+        ApphudInternal.shared.handleWebPaywallReturn(url: url, completion: completion)
+    }
+
+    /**
+     The async version of `handleWebPaywallReturn(url:completion:)`.
+
+     - Returns: `nil` when the link is not a web paywall return, otherwise the result.
+     */
+    @MainActor
+    public static func handleWebPaywallReturn(url: URL) async -> ApphudWebPaywallReturnResult? {
+        guard ApphudWebLink(url: url) == .paywallReturn else { return nil }
+        return await ApphudInternal.shared.handleWebPaywallReturn()
     }
 
     // MARK: - Eligibility Checks

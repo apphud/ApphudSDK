@@ -401,7 +401,7 @@ public class ApphudHttpClient {
             if let data = request?.httpBody, let str = String(data: data, encoding: .utf8) {
                 string = str
             }
-            apphudLog("Start \(method) request \(request?.url?.absoluteString ?? "") timeout:\(String(request?.timeoutInterval ?? 0)) params: \(string)", logLevel: .all)
+            apphudLog("Start \(method) request \(request?.url?.absoluteString ?? "") timeout:\(String(request?.timeoutInterval ?? 0)) params: \(ApphudHttpClient.redactingSecrets(string))", logLevel: .all)
         } else {
             apphudLog("Start \(method) request \(request?.url?.absoluteString ?? "")")
         }
@@ -519,11 +519,26 @@ public class ApphudHttpClient {
         }
     }
 
-    private func parseError(_ dictionary: [String: Any]) -> Error {
+    /// A web paywall restore token is a one-time key to a paid customer: never in a log or a log file.
+    internal static func redactingSecrets(_ text: String) -> String {
+        // JSON (`"restore_token" : "…"`) and a query (`restore_token=…`).
+        let rules: [(pattern: String, template: String)] = [
+            (#"("restore_token"\s*:\s*)"[^"]*""#, #"$1"[FILTERED]""#),
+            (#"(restore_token=)[^&#\s"]*"#, "$1[FILTERED]")
+        ]
+        return rules.reduce(text) {
+            $0.replacingOccurrences(of: $1.pattern, with: $1.template, options: .regularExpression)
+        }
+    }
+
+    internal func parseError(_ dictionary: [String: Any]) -> Error {
         if let errors = dictionary["errors"] as? [[String: Any]], let errorDict = errors.first, let errorMessage = errorDict["title"] as? String {
             let idString = errorDict["id"] as? String
 
-            return ApphudError(message: (idString ?? "") + " " + errorMessage)
+            let error = ApphudError(message: (idString ?? "") + " " + errorMessage)
+            error.apiErrorCode = errorDict["code"] as? String
+            error.apiErrorMeta = errorDict["meta"] as? [String: Any]
+            return error
         } else {
             // A failure must never surface as a nil error: callers treat a nil error
             // as backend acknowledgement and may finish a paid transaction on it.

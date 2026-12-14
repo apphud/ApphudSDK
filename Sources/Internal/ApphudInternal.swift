@@ -277,6 +277,14 @@ final class ApphudInternal: NSObject {
     internal var initialRequestID = UUID().uuidString
 
     @MainActor internal var deeplinkAttributionHandler: ApphudDeeplinkHandler?
+
+    // Web paywalls, see ApphudInternal+WebPaywall.swift.
+    @MainActor internal var webPaywallReturnTask: Task<ApphudWebPaywallReturnResult, Never>?
+    @MainActor internal var webPaywallForegroundRefreshAt: Date?
+    internal var webPaywallDefaults = UserDefaults.standard
+    /// The pauses between the customer updates of a return link, in seconds; about the 15 s the page waits for the
+    /// purchase itself.
+    internal var webPaywallReturnDelays: [TimeInterval] = [1, 2, 4, 8]
     
     internal var isInitialized: Bool {
         httpClient != nil
@@ -590,7 +598,8 @@ final class ApphudInternal: NSObject {
     }
 
     @MainActor private func skipRegistration(isIdenticalUserIds: Bool, hasCashedUser: Bool, hasCachedPaywalls: Bool) -> Bool {
-        return isIdenticalUserIds && hasCashedUser && hasCachedPaywalls && !isUserCacheExpired() && !isUserPaid()
+        return isIdenticalUserIds && hasCashedUser && hasCachedPaywalls && !isUserCacheExpired() && !isUserPaid() &&
+            !needsWebPaywallRefresh
     }
 
     @MainActor private func isUserPaid() -> Bool {
@@ -794,6 +803,7 @@ final class ApphudInternal: NSObject {
     @MainActor
     @objc private func handleDidBecomeActive() {
 
+        let firstActivation = !didHandleBecomeActive
         didHandleBecomeActive = true
 
         apphudLog("App did become active")
@@ -807,6 +817,7 @@ final class ApphudInternal: NSObject {
 
         checkPendingRules()
         checkTransactionsNow()
+        refreshAfterWebPaywallIfNeeded(firstActivation: firstActivation)
 
         let minCheckInterval: Double = 60
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
@@ -1016,6 +1027,8 @@ final class ApphudInternal: NSObject {
     }
 
     internal func logout(anonymousID: String? = nil) async {
+        // The web paywall was the previous user's.
+        webPaywallURLIssuedAt = nil
         if logoutRunsVersion1 {
             await logoutV1()
             return

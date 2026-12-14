@@ -679,6 +679,22 @@ compatibility only; it never starts a payment.
   first loaded a hidden 1×1 `WKWebView` (`ApphudWebController`) for a fingerprint `visitor_id`;
   fingerprinting is turned off on the backend (`FINGERPRINT_ENABLED`), and freeing that short-lived
   web view raced Screen Time's KVO teardown on iOS 27 (`webBrowserSettings.hasPasscode` crash).
+- Web paywalls (`+WebPaywall.swift`): a paywall whose `screen.url` is set is a page Apphud hosts
+  (Stripe / Paddle), opened in the external browser. `webPaywallURL(placement:debug:)` adds
+  `apphud_internal_id` (the customer `id`), `paywall_id`, `placement_id`, `variation_id` (the
+  placement's `variation_identifier`, a variation UUID only under `placements`) and `debug=true`,
+  and remembers when (`com.apphud.web_paywall_url_issued_at`): for an hour a launch doesn't skip
+  registration and becoming active refreshes the customer (at most every 10 s). The SDK sends no
+  `paywall_shown` for a web paywall: the page does. Service links of the deeplink subdomain are
+  known by path (`ApphudWebLink`): `handleOpen(url:)` / `continueUserActivity` send no attribution
+  for them. `/_apphud/return` refreshes the customer after 0, 1, 2, 4, 8 s until `isPremium`
+  (`.success`, else `.pending` / `.failed`), one run at a time, reported to
+  `apphudDidFinishWebPaywallReturn`. `/_apphud/open/<key>?restore_token=` is a registration with
+  `from_web2web: true` and the token (both identity versions; `.v2` adopts the response's web user
+  as the email restore does); 422 codes map to `ApphudWebRestoreResult`: `restore_link_expired`
+  with `meta.email` and `restore_link_sent` → `.checkEmail`, `restore_belongs_to_other_user` →
+  `.belongsToOtherUser`, anything else → `.failed`; reported to `apphudDidFinishWebRestore`.
+  The token is redacted from request logs (`ApphudHttpClient.redactingSecrets`).
 - Eligibility (`+Eligibility.swift`): `checkIntroEligibilitiesSK2(productIds:)` — true
   by default, false for non-subscriptions or products with no configured intro offer,
   otherwise SK2 `subscription.isEligibleForIntroOffer`; `checkPromoEligibilitiesSK2(productIds:)`
