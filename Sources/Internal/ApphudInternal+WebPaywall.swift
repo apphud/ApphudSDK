@@ -4,6 +4,11 @@
 //
 
 import Foundation
+#if os(iOS) || os(visionOS)
+import UIKit
+#elseif os(macOS)
+import AppKit
+#endif
 
 /// A service link of an app's deeplink subdomain, `https://<subdomain>.<landing domain>/_apphud/…` (or the app's
 /// URI scheme on Android). Known by its path only: every app has its own host.
@@ -118,6 +123,64 @@ extension ApphudInternal {
         }
         components.percentEncodedQueryItems = items
         return components.url
+    }
+
+    // MARK: - Show
+
+    /// The default browser. Not a web view, nor `SFSafariViewController`: Apple Pay and the return link need the
+    /// browser itself.
+    static var systemWebPaywallOpener: (@MainActor (URL) async -> Bool)? {
+        #if os(iOS) || os(visionOS)
+        return { url in await UIApplication.shared.open(url) }
+        #elseif os(macOS)
+        return { url in NSWorkspace.shared.open(url) }
+        #else
+        return nil
+        #endif
+    }
+
+    /// Opens the web paywall of the placement in the external browser; `nil` when it opened.
+    @MainActor
+    internal func showWebPaywall(placement: ApphudPlacement, debug: Bool) async -> ApphudError? {
+        guard let opener = webPaywallOpener else {
+            return ApphudError(message: "Web paywalls open in the browser, which this platform does not have")
+        }
+        guard placement.isWebPaywall else {
+            apphudLog("Placement \(placement.identifier) has no web paywall", forceDisplay: true)
+            return ApphudError(message: "Placement \(placement.identifier) has no web paywall")
+        }
+        let issuedBefore = webPaywallURLIssuedAt
+        guard let url = webPaywallURL(placement: placement, debug: debug) else {
+            return ApphudError(message: "No web paywall URL for placement \(placement.identifier): the user is not loaded yet")
+        }
+        guard await opener(url) else {
+            // Nothing opened: no refresh window for it.
+            webPaywallURLIssuedAt = issuedBefore
+            apphudLog("The system did not open the web paywall of placement \(placement.identifier)", forceDisplay: true)
+            return ApphudError(message: "The system did not open the web paywall page")
+        }
+        apphudLog("Opened the web paywall of placement \(placement.identifier)")
+        return nil
+    }
+
+    /// The placement from those loaded, else from the placements loaded now, as `Apphud.placement(_:)` does.
+    @MainActor
+    internal func showWebPaywall(placementIdentifier: String, debug: Bool) async -> ApphudError? {
+        var placement = placements.first { $0.identifier == placementIdentifier }
+        if placement == nil {
+            placement = await withCheckedContinuation { continuation in
+                fetchOfferingsFull { _ in
+                    Task { @MainActor in
+                        continuation.resume(returning: self.placements.first { $0.identifier == placementIdentifier })
+                    }
+                }
+            }
+        }
+        guard let placement else {
+            apphudLog("No placement \(placementIdentifier)", forceDisplay: true)
+            return ApphudError(message: "No placement \(placementIdentifier)")
+        }
+        return await showWebPaywall(placement: placement, debug: debug)
     }
 
     // MARK: - Refresh after the browser

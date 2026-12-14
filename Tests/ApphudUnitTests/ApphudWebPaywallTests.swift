@@ -159,6 +159,44 @@ final class ApphudWebPaywallTests: XCTestCase {
         XCTAssertNil(sdk.webPaywallURL(placement: native, debug: false))
     }
 
+    func testShowOpensThePageOfThePlacement() async throws {
+        let (sdk, _, _) = try makeSDK()
+        sdk.webPaywallURLIssuedAt = nil
+        var opened: [URL] = []
+        sdk.webPaywallOpener = { opened.append($0); return true }
+        sdk.placements = [try decodePlacement(screen: ["id": "screen", "url": pageURL, "urls": [String: String]()])]
+
+        let error = await sdk.showWebPaywall(placementIdentifier: "onboarding", debug: true)
+
+        XCTAssertNil(error)
+        let url = try XCTUnwrap(opened.first)
+        XCTAssertEqual(try queryItems(url)["placement_id"], "placement-id")
+        XCTAssertEqual(try queryItems(url)["debug"], "true")
+        XCTAssertTrue(sdk.needsWebPaywallRefresh)
+    }
+
+    func testShowRefusesWhatItCannotOpen() async throws {
+        let (sdk, _, _) = try makeSDK()
+        sdk.webPaywallURLIssuedAt = nil
+        var opened = 0
+        sdk.webPaywallOpener = { _ in opened += 1; return false }
+        let web = try decodePlacement(screen: ["id": "screen", "url": pageURL, "urls": [String: String]()])
+        let native = try decodePlacement(screen: ["id": "screen", "default_url": "https://screens.example.com/a", "urls": [String: String]()])
+
+        let nativeError = await sdk.showWebPaywall(placement: native, debug: false)
+        XCTAssertNotNil(nativeError)
+        XCTAssertEqual(opened, 0, "a native paywall never opens in the browser")
+
+        let notOpened = await sdk.showWebPaywall(placement: web, debug: false)
+        XCTAssertNotNil(notOpened)
+        XCTAssertEqual(opened, 1)
+        XCTAssertNil(sdk.webPaywallURLIssuedAt, "nothing opened: no refresh window")
+
+        sdk.webPaywallOpener = nil
+        let noBrowser = await sdk.showWebPaywall(placement: web, debug: false)
+        XCTAssertNotNil(noBrowser, "tvOS and watchOS have no browser")
+    }
+
     func testRefreshWindowEnds() throws {
         let (sdk, _, _) = try makeSDK()
         sdk.webPaywallURLIssuedAt = Date().addingTimeInterval(-ApphudInternal.webPaywallRefreshWindow - 1)

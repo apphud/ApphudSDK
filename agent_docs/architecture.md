@@ -684,7 +684,10 @@ compatibility only; it never starts a payment.
   `apphud_internal_id` (the customer `id`), `paywall_id`, `placement_id`, `variation_id` (the
   placement's `variation_identifier`, a variation UUID only under `placements`) and `debug=true`,
   and remembers when (`com.apphud.web_paywall_url_issued_at`): for an hour a launch doesn't skip
-  registration and becoming active refreshes the customer (at most every 10 s). The SDK sends no
+  registration and becoming active refreshes the customer (at most every 10 s).
+  `showWebPaywall(placementIdentifier:|placement:debug:)` builds that URL and opens it with
+  `webPaywallOpener` (`UIApplication.open` on iOS / visionOS, `NSWorkspace` on macOS, none on tvOS /
+  watchOS); when the system does not open it, the issue time goes back. The SDK sends no
   `paywall_shown` for a web paywall: the page does. Service links of the deeplink subdomain are
   known by path (`ApphudWebLink`): `handleOpen(url:)` / `continueUserActivity` send no attribution
   for them. `/_apphud/return` refreshes the customer after 0, 1, 2, 4, 8 s until `isPremium`

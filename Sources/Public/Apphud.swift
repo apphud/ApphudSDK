@@ -1151,7 +1151,7 @@ final public class Apphud: NSObject {
 
     /**
      The address of the placement's web paywall, to open in the external browser (`UIApplication.shared.open(_:)`),
-     not in a web view: Apple Pay does not work there.
+     not in a web view: Apple Pay does not work there. `showWebPaywall(placementIdentifier:debug:)` opens it for you.
 
      The page is hosted by Apphud and takes the payment with Stripe or Paddle. It sends the paywall events itself,
      so do not call `paywallShown(_:)` for it. After the payment, its button returns the user to the app through the
@@ -1171,6 +1171,72 @@ final public class Apphud: NSObject {
     @MainActor
     public static func webPaywallURL(placement: ApphudPlacement, debug: Bool = false) -> URL? {
         ApphudInternal.shared.webPaywallURL(placement: placement, debug: debug)
+    }
+
+    /**
+     Opens the web paywall of the placement in the default browser (Safari, unless the user chose another one).
+     The same as opening `webPaywallURL(placement:debug:)` with `UIApplication.shared.open(_:)`.
+
+     The result of the purchase comes with the return link, to `ApphudDelegate.apphudDidFinishWebPaywallReturn(_:)`
+     (see `handleWebPaywallReturn(url:completion:)`), or with the customer update when the app becomes active.
+
+     In an experiment where one variation is a web paywall and another is not, check `placement.isWebPaywall` and
+     show the other one yourself.
+
+     Not on tvOS and watchOS: there is no browser there.
+
+     - parameter placementIdentifier: The identifier of the placement. When the placements are not loaded yet,
+       the method loads them, as `placement(_:)` does.
+     - parameter debug: `true` asks for a sandbox purchase, see `webPaywallURL(placement:debug:)`.
+     - Throws: `ApphudError` when there is no such placement, its paywall is not a web paywall, the user is not
+       loaded yet, or the system did not open the page.
+     */
+    @MainActor
+    public static func showWebPaywall(placementIdentifier: String, debug: Bool = false) async throws {
+        if let error = await ApphudInternal.shared.showWebPaywall(placementIdentifier: placementIdentifier, debug: debug) {
+            throw error
+        }
+    }
+
+    /**
+     Opens the web paywall of the placement in the default browser. See `showWebPaywall(placementIdentifier:debug:)`.
+
+     - parameter placement: The placement whose paywall is a web paywall (`placement.isWebPaywall`).
+     - parameter debug: `true` asks for a sandbox purchase, see `webPaywallURL(placement:debug:)`.
+     - Throws: `ApphudError` when the paywall is not a web paywall, the user is not loaded yet, or the system did
+       not open the page.
+     */
+    @MainActor
+    public static func showWebPaywall(placement: ApphudPlacement, debug: Bool = false) async throws {
+        if let error = await ApphudInternal.shared.showWebPaywall(placement: placement, debug: debug) {
+            throw error
+        }
+    }
+
+    /**
+     Opens the web paywall of the placement in the default browser. See `showWebPaywall(placementIdentifier:debug:)`.
+
+     - parameter completion: `nil` when the page opened, otherwise the reason it did not.
+     */
+    @MainActor
+    public static func showWebPaywall(placementIdentifier: String, debug: Bool = false,
+                                      completion: @escaping (ApphudError?) -> Void) {
+        Task { @MainActor in
+            completion(await ApphudInternal.shared.showWebPaywall(placementIdentifier: placementIdentifier, debug: debug))
+        }
+    }
+
+    /**
+     Opens the web paywall of the placement in the default browser. See `showWebPaywall(placement:debug:)`.
+
+     - parameter completion: `nil` when the page opened, otherwise the reason it did not.
+     */
+    @MainActor
+    public static func showWebPaywall(placement: ApphudPlacement, debug: Bool = false,
+                                      completion: @escaping (ApphudError?) -> Void) {
+        Task { @MainActor in
+            completion(await ApphudInternal.shared.showWebPaywall(placement: placement, debug: debug))
+        }
     }
 
     /**

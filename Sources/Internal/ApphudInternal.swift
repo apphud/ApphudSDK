@@ -289,6 +289,8 @@ final class ApphudInternal: NSObject {
     internal var webPaywallReturnDelays: [TimeInterval] = [1, 2, 4, 8]
     /// After this many seconds of updates (registration not counted) a return link starts no further update.
     internal var webPaywallReturnTimeout: TimeInterval = 20
+    /// Opens a web paywall page in the external browser; `nil` where there is none (tvOS, watchOS).
+    @MainActor internal var webPaywallOpener: (@MainActor (URL) async -> Bool)? = ApphudInternal.systemWebPaywallOpener
     
     internal var isInitialized: Bool {
         httpClient != nil

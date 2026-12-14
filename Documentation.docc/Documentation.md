@@ -130,6 +130,10 @@ Here are some primary methods:
 
 #### Web Paywalls
 - ``Apphud/webPaywallURL(placement:debug:)``
+- ``Apphud/showWebPaywall(placementIdentifier:debug:)``
+- ``Apphud/showWebPaywall(placement:debug:)``
+- ``Apphud/showWebPaywall(placementIdentifier:debug:completion:)``
+- ``Apphud/showWebPaywall(placement:debug:completion:)``
 - ``Apphud/handleWebPaywallReturn(url:completion:)``
 - ``Apphud/handleWebPaywallReturn(url:)``
 - ``Apphud/attributeFromWeb(url:)``
