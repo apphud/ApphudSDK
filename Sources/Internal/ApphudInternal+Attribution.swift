@@ -280,6 +280,14 @@ extension ApphudInternal {
     }
     
     internal func handleOpenURL(_ url: URL) {
+        // A web paywall return or a restore link: handled by the SDK, never sent as attribution (a restore token is
+        // a secret).
+        if let link = ApphudWebLink(url: url) {
+            Task { @MainActor in
+                self.handleWebLink(link)
+            }
+            return
+        }
         self.forceDirectDeeplinkAttribution(url: url) { result in
             Task { @MainActor in
                 self.notifyDeeplinkAttribution(attribution: result, kind: .direct, url: url)
@@ -300,7 +308,7 @@ extension ApphudInternal {
         var params: [String: Any] = self.identityParams()
         params["bundle_id"] = Bundle.main.bundleIdentifier ?? ""
         if let url {
-            params["url"] = url.absoluteString
+            params["url"] = ApphudWebLink.removingRestoreToken(from: url).absoluteString
         }
         return params
     }
@@ -314,8 +322,34 @@ extension ApphudInternal {
         }
     }
     
+    /// Web attribution with its result as `(success, user)`, as `Apphud.attributeFromWeb(data:callback:)` reports it.
     @MainActor
     internal func tryWebAttribution(attributionData: [AnyHashable: Any], completion: @escaping (Bool, ApphudUser?) -> Void) {
+        if let token = attributionData[ApphudWebLink.restoreTokenKey] as? String, !token.isEmpty {
+            // One restore per token, whichever API takes the link.
+            Task { @MainActor in
+                if case .restored(let user) = await self.webRestore(attributionData: attributionData) {
+                    completion(true, user)
+                } else {
+                    completion(false, self.currentUser)
+                }
+            }
+            return
+        }
+        webAttribution(attributionData: attributionData) { success, user, _ in
+            completion(success, user)
+        }
+    }
+
+    /// Web attribution, also by the one-time `restore_token` of a web paywall purchase. The error is the backend's
+    /// answer to a failed request: its `apiErrorCode` tells "check the email" from a failure.
+    @MainActor
+    internal func webAttribution(attributionData: [AnyHashable: Any], completion: @escaping (Bool, ApphudUser?, Error?) -> Void) {
+        if let token = attributionData[ApphudWebLink.restoreTokenKey] as? String, !token.isEmpty {
+            restoreWebPurchase(token: token, completion: completion)
+            return
+        }
+
         if isIdentityV1 {
             tryWebAttributionV1(attributionData: attributionData, completion: completion)
             return
@@ -325,53 +359,90 @@ extension ApphudInternal {
         let email = (attributionData["email"] ?? attributionData["apphud_user_email"]) as? String ?? ""
 
         if userId.isEmpty && email.isEmpty {
-            completion(false, currentUser)
+            completion(false, currentUser, nil)
             return
         }
 
         if !userId.isEmpty && identifiedUserID == userId {
             apphudLog("Already web2web user, skipping")
-            completion(true, currentUser)
+            completion(true, currentUser, nil)
             return
         }
 
         apphudLog("Found a match from web click, updating User ID to \(userId)", forceDisplay: true)
-        self.performWhenUserRegistered {
+        let generation = receiptSessionGeneration
+        // Answered when registration fails or a logout clears the wait too: an awaiting caller must not hang.
+        self.performWhenUserRegistered(allowFailure: true) {
+            if let error = self.webRestoreCannotStart(generation: generation, needsUser: true) {
+                completion(false, self.currentUser, error)
+                return
+            }
             if !userId.isEmpty {
                 // The web user's id is known: a plain identify, no from_web2web.
                 self.applyIdentify(userID: userId)
                 let context = self.userResponseContext()
-                self.updateUser(fields: [:], responseContext: context) { (result, _, data, _, _, _, _) in
-                    self.finishWebAttribution(result: result, data: data, adoptFrom: nil, context: context, completion: completion)
+                self.updateUser(fields: [:], responseContext: context) { (result, _, data, error, _, _, _) in
+                    self.finishWebAttribution(result: result, data: data, error: error, adoptFrom: nil, context: context, completion: completion)
                 }
             } else {
                 // Email only: a registration with the email and the usual ids; the response names the web user.
                 let params: [String: Any] = ["from_web2web": true, "email": email]
-                // In fallback mode the local user is made up: no customer id to compare against.
-                let adoptFrom: (customer: String?, identity: ApphudIdentity)? = self.fallbackMode ? nil : (self.currentUser?.internalId, self.identity)
-                let context = self.userResponseContext()
-                self.updateUser(fields: params, responseContext: context) { (result, _, data, _, _, _, _) in
-                    self.finishWebAttribution(result: result, data: data, adoptFrom: adoptFrom, context: context, completion: completion)
-                }
+                self.sendWebRestore(params: params, completion: completion)
             }
+        }
+    }
+
+    /// A restore by the one-time link of a web paywall purchase: a registration with the token. The response is the
+    /// purchase customer; the backend answers a repeat from this device the same, so a lost answer may be retried.
+    @MainActor
+    internal func restoreWebPurchase(token: String, completion: @escaping (Bool, ApphudUser?, Error?) -> Void) {
+        apphudLog("Restoring a web purchase by its link", forceDisplay: true)
+        let params: [String: Any] = ["from_web2web": true, ApphudWebLink.restoreTokenKey: token]
+        let generation = receiptSessionGeneration
+        // Answered even when registration fails: the restore request then goes on its own.
+        self.performWhenUserRegistered(allowFailure: true) {
+            // Answered on a logout too, before `Apphud.start` or after: the link was for the user who logged out.
+            if let error = self.webRestoreCannotStart(generation: generation, needsUser: false) {
+                completion(false, self.currentUser, error)
+                return
+            }
+            if self.isIdentityV1 {
+                self.updateUser(fields: params) { (result, _, data, error, _, _, _) in
+                    self.finishWebAttributionV1(result: result, data: data, error: error, generation: generation, completion: completion)
+                }
+            } else {
+                self.sendWebRestore(params: params, completion: completion)
+            }
+        }
+    }
+
+    /// Identity version 2: a registration that names another customer (by email or by a restore token), which this
+    /// device then identifies as.
+    @MainActor
+    private func sendWebRestore(params: [String: Any], completion: @escaping (Bool, ApphudUser?, Error?) -> Void) {
+        // In fallback mode the local user is made up: no customer id to compare against.
+        let adoptFrom: (customer: String?, identity: ApphudIdentity)? = self.fallbackMode ? nil : (self.currentUser?.internalId, self.identity)
+        let context = self.userResponseContext()
+        self.updateUser(fields: params, responseContext: context) { (result, _, data, error, _, _, _) in
+            self.finishWebAttribution(result: result, data: data, error: error, adoptFrom: adoptFrom, context: context, completion: completion)
         }
     }
 
     /// Identity version 1: web-to-web as SDK 4.6 did it, one registration with `from_web2web`.
     @MainActor
-    private func tryWebAttributionV1(attributionData: [AnyHashable: Any], completion: @escaping (Bool, ApphudUser?) -> Void) {
+    private func tryWebAttributionV1(attributionData: [AnyHashable: Any], completion: @escaping (Bool, ApphudUser?, Error?) -> Void) {
 
         let userId = (attributionData["aph_user_id"] ?? attributionData["apphud_user_id"]) as? String ?? ""
         let email = (attributionData["email"] ?? attributionData["apphud_user_email"]) as? String ?? ""
 
         if userId.isEmpty && email.isEmpty {
-            completion(false, currentUser)
+            completion(false, currentUser, nil)
             return
         }
 
         if email.isEmpty && currentUser?.userId == userId {
             apphudLog("Already web2web user, skipping")
-            completion(true, currentUser)
+            completion(true, currentUser, nil)
             return
         }
 
@@ -384,20 +455,52 @@ extension ApphudInternal {
         }
 
         apphudLog("Found a match from web click, updating User ID to \(userId)", forceDisplay: true)
-        self.performWhenUserRegistered {
-            self.updateUser(fields: params) { (result, _, data, _, _, _, _) in
-                if result {
-                    Task {
-                        let changes = await self.parseUser(data: data)
+        let generation = receiptSessionGeneration
+        // Answered when registration fails or a logout clears the wait too: an awaiting caller must not hang.
+        self.performWhenUserRegistered(allowFailure: true) {
+            if let error = self.webRestoreCannotStart(generation: generation, needsUser: true) {
+                completion(false, self.currentUser, error)
+                return
+            }
+            self.updateUser(fields: params) { (result, _, data, error, _, _, _) in
+                self.finishWebAttributionV1(result: result, data: data, error: error, generation: generation, completion: completion)
+            }
+        }
+    }
 
-                        Task { @MainActor in
-                            self.notifyAboutUpdates(changes)
-                            completion(true, self.currentUser)
-                        }
-                    }
-                } else {
-                    completion(false, self.currentUser)
-                }
+    /// Why a web restore or web-to-web request that waited for registration must not go out: `nil` when it may.
+    /// A logout since the call (a new session generation; in v1 the device id is cleared first) ends it, as does an
+    /// SDK that was never started. `needsUser`: the request identifies the device, so it needs a registered user.
+    @MainActor
+    private func webRestoreCannotStart(generation: UUID, needsUser: Bool) -> ApphudError? {
+        guard httpClient != nil else { return ApphudError(message: "Apphud SDK is not started") }
+        guard isSameWebRestoreUser(generation) else { return Self.webRestoreLoggedOut }
+        if needsUser && currentUser == nil { return ApphudError(message: "Web attribution failed: the user is not registered") }
+        return nil
+    }
+
+    /// No logout since the web restore was asked for.
+    @MainActor
+    private func isSameWebRestoreUser(_ generation: UUID) -> Bool {
+        receiptSessionGeneration == generation && (!isIdentityV1 || !currentDeviceID.isEmpty)
+    }
+
+    private static let webRestoreLoggedOut = ApphudError(message: "Web attribution canceled because the user logged out")
+
+    /// Identity version 1: the response's customer becomes the current one, its user id too (`checkUserID`). A
+    /// response that comes after a logout is dropped: v1 requests carry no identity context.
+    private func finishWebAttributionV1(result: Bool, data: Data?, error: Error?, generation: UUID, completion: @escaping (Bool, ApphudUser?, Error?) -> Void) {
+        Task { @MainActor in
+            guard result else { completion(false, self.currentUser, error); return }
+            guard self.isSameWebRestoreUser(generation) else {
+                completion(false, self.currentUser, Self.webRestoreLoggedOut)
+                return
+            }
+            let changes = await self.parseUser(data: data)
+
+            Task { @MainActor in
+                self.notifyAboutUpdates(changes)
+                completion(true, self.currentUser, nil)
             }
         }
     }
@@ -417,10 +520,13 @@ extension ApphudInternal {
         return userID
     }
 
-    /// `adoptFrom`: the customer id and the ids an email-only request was sent with, `nil` for a request with the user id.
-    private func finishWebAttribution(result: Bool, data: Data?, adoptFrom: (customer: String?, identity: ApphudIdentity)?, context: ApphudIdentityContext?, completion: @escaping (Bool, ApphudUser?) -> Void) {
+    /// `adoptFrom`: the customer id and the ids a request by email or by a restore token was sent with, `nil` for a
+    /// request with the user id.
+    private func finishWebAttribution(result: Bool, data: Data?, error: Error?, adoptFrom: (customer: String?, identity: ApphudIdentity)?, context: ApphudIdentityContext?, completion: @escaping (Bool, ApphudUser?, Error?) -> Void) {
         Task { @MainActor in
-            guard result, self.isCurrentUserResponse(context) else { completion(false, self.currentUser); return }
+            guard result else { completion(false, self.currentUser, error); return }
+            let changed = ApphudError(message: "Web attribution canceled because the user changed")
+            guard self.isCurrentUserResponse(context) else { completion(false, self.currentUser, changed); return }
             // This response is allowed to identify the matched web user. Publish it and its
             // deferred product callbacks under that accepted identity, not the old anonymous epoch.
             if let adoptFrom,
@@ -430,9 +536,9 @@ extension ApphudInternal {
             }
             let accepted = self.userResponseContext()
             let changes = await self.parseUser(data: data, context: accepted)
-            guard self.isCurrentUserResponse(accepted) else { completion(false, self.currentUser); return }
+            guard self.isCurrentUserResponse(accepted) else { completion(false, self.currentUser, changed); return }
             self.notifyAboutUpdates(changes)
-            completion(true, self.currentUser)
+            completion(true, self.currentUser, nil)
         }
     }
 }

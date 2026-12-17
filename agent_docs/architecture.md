@@ -679,6 +679,38 @@ compatibility only; it never starts a payment.
   first loaded a hidden 1×1 `WKWebView` (`ApphudWebController`) for a fingerprint `visitor_id`;
   fingerprinting is turned off on the backend (`FINGERPRINT_ENABLED`), and freeing that short-lived
   web view raced Screen Time's KVO teardown on iOS 27 (`webBrowserSettings.hasPasscode` crash).
+- Web paywalls (`+WebPaywall.swift`): a paywall whose `screen.url` is set is a page Apphud hosts
+  (Stripe / Paddle), opened in the external browser. `webPaywallURL(placement:debug:)` adds
+  `apphud_internal_id` (the customer `id`), `paywall_id`, `placement_id`, `variation_id` (the
+  placement's `variation_identifier`, a variation UUID only under `placements`) and `debug=true`,
+  and remembers when (`com.apphud.web_paywall_url_issued_at`): for an hour a launch doesn't skip
+  registration and becoming active refreshes the customer (at most every 10 s).
+  `showWebPaywall(placementIdentifier:|placement:debug:)` builds that URL and opens it with
+  `webPaywallOpener` (`UIApplication.open` on iOS / visionOS, `NSWorkspace` on macOS, none on tvOS /
+  watchOS); when the system does not open it, the issue time goes back. The SDK sends no
+  `paywall_shown` for a web paywall: the page does. Service links of the deeplink subdomain are
+  known by path (`ApphudWebLink`): `handleOpen(url:)` / `continueUserActivity` send no attribution
+  for them. `/_apphud/return` refreshes the customer after 0, 1, 2, 4, 8 s until `isPremium`
+  (`.success`, else `.pending` / `.failed`), one run at a time, reported to
+  `apphudDidFinishWebPaywallReturn`; each update is one HTTP attempt (the loop is the retry), no
+  update starts after `webPaywallReturnTimeout` (20 s), and a logout or another user
+  (`receiptSessionGeneration`, the `.v2` response context, the `.v1` device id) ends it with
+  `.failed`. `/_apphud/open/<key>?restore_token=` is a registration with
+  `from_web2web: true` and the token (both identity versions; `.v2` adopts the response's web user
+  as the email restore does), one run per token (`webRestoreTasks`) whichever API takes the link;
+  `setAutoRestoreWebPurchases(false)` (`autoRestoreWebPurchases`) makes `handleOpen` leave the link
+  to the app's `attributeFromWeb(url:)` (still no attribution); a link taken before `start` waits for
+  the registration (`performWhenUserRegistered`); every web restore and web-to-web attribution
+  (token, email, `aph_user_id`) waits with `allowFailure`, so a failed registration or a logout
+  answers it with `.failed` instead of leaving an awaiting caller suspended, and a logout since the
+  call (`receiptSessionGeneration`; in `.v1` also the cleared device id) stops the request and drops
+  a `.v1` answer that comes after it (`webRestoreCannotStart`, `finishWebAttributionV1`);
+  422 codes map to `ApphudWebRestoreResult`: `restore_link_expired`
+  with `meta.email` and `restore_link_sent` → `.checkEmail`, `restore_belongs_to_other_user` →
+  `.belongsToOtherUser`, anything else → `.failed`; reported to `apphudDidFinishWebRestore`.
+  A failure's body is parsed even where a success goes to the decoder (`useDecoder` outside the
+  sandbox), so the 422 code survives App Store builds. The token is redacted from request logs
+  (`ApphudHttpClient.redactingSecrets`) and stripped from any URL sent to deep link attribution.
 - Eligibility (`+Eligibility.swift`): `checkIntroEligibilitiesSK2(productIds:)` — true
   by default, false for non-subscriptions or products with no configured intro offer,
   otherwise SK2 `subscription.isEligibleForIntroOffer`; `checkPromoEligibilitiesSK2(productIds:)`

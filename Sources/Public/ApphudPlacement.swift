@@ -50,6 +50,12 @@ public class ApphudPlacement: Codable {
      */
     public var variationName: String? { paywall?.variationName }
 
+    /**
+     True when the placement's paywall is a web paywall. Get its address with `Apphud.webPaywallURL(placement:debug:)`
+     and open it in the external browser.
+     */
+    public var isWebPaywall: Bool { paywall?.isWebPaywall ?? false }
+
     /** For Internal Use
      */
     internal var paywalls: [ApphudPaywall]
