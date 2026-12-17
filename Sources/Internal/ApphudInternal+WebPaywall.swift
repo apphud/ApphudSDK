@@ -368,6 +368,12 @@ extension ApphudInternal {
                 _ = await self.handleWebPaywallReturn()
             }
         case .restore(let token):
+            // The app restores the link itself, with `attributeFromWeb(url:)`, when it is ready: after its own
+            // login, for one. The link still gets no attribution: its token is a secret.
+            guard autoRestoreWebPurchases else {
+                apphudLog("A web purchase restore link is left to the app: automatic restore is off")
+                return
+            }
             Task { @MainActor in
                 _ = await self.webRestore(attributionData: [ApphudWebLink.restoreTokenKey: token])
             }

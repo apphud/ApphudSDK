@@ -405,6 +405,52 @@ final class ApphudWebPaywallTests: XCTestCase {
         XCTAssertEqual(delegate.restores.map(describe), ["restored", "restored"], "one result per token, no failure")
     }
 
+    func testAppTakesTheLinkWhenAutomaticRestoreIsOff() async throws {
+        let (sdk, client, delegate) = try makeSDK()
+        client.answers = [answer(premium: true, customerID: "buyer-customer", userID: "buyer")]
+        sdk.autoRestoreWebPurchases = false
+        let link = URL(string: "https://app.aphd.cc/_apphud/open/key?restore_token=secret-token")!
+
+        sdk.handleOpenURL(link)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertTrue(client.requests.isEmpty, "no restore and no attribution")
+        XCTAssertTrue(delegate.restores.isEmpty)
+
+        let result = await sdk.webRestore(url: link)
+        XCTAssertEqual(describe(result), "restored")
+        XCTAssertEqual(client.customerRequests.compactMap { $0.params["restore_token"] as? String }, ["secret-token"])
+    }
+
+    func testALinkBeforeStartWaitsForTheRegistration() async throws {
+        let (sdk, client, delegate) = try makeSDK()
+        client.answers = [answer(premium: true, customerID: "buyer-customer", userID: "buyer")]
+        let user = sdk.currentUser
+        sdk.currentUser = nil
+        sdk.httpClient = nil
+
+        sdk.handleOpenURL(URL(string: "apphudtestapp://app.aphd.cc/_apphud/open/key?restore_token=secret-token")!)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertTrue(client.requests.isEmpty)
+        XCTAssertTrue(delegate.restores.isEmpty, "the link waits, it does not fail")
+
+        // `Apphud.start` registered the user.
+        sdk.httpClient = client
+        sdk.currentUser = user
+        sdk.performAllUserRegisteredBlocks()
+
+        let restored = await until { delegate.restores.count == 1 }
+        XCTAssertTrue(restored)
+        XCTAssertEqual(delegate.restores.map(describe), ["restored"])
+        XCTAssertEqual(client.customerRequests.compactMap { $0.params["restore_token"] as? String }, ["secret-token"])
+    }
+
+    func testTellsARestoreLink() {
+        XCTAssertTrue(Apphud.isWebRestoreLink(URL(string: "https://app.aphd.cc/_apphud/open/key?restore_token=t")!))
+        XCTAssertTrue(Apphud.isWebRestoreLink(URL(string: "app://app.aphd.cc/_apphud/open/key/?restore_token=t")!))
+        XCTAssertFalse(Apphud.isWebRestoreLink(URL(string: "https://app.aphd.cc/_apphud/open/key?aph_user_id=u")!))
+        XCTAssertFalse(Apphud.isWebRestoreLink(URL(string: "https://app.aphd.cc/_apphud/return?status=success")!))
+    }
+
     func testAttributionNeverGetsARestoreToken() throws {
         let (sdk, _, _) = try makeSDK()
 

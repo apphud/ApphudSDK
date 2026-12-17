@@ -698,6 +698,9 @@ compatibility only; it never starts a payment.
   `.failed`. `/_apphud/open/<key>?restore_token=` is a registration with
   `from_web2web: true` and the token (both identity versions; `.v2` adopts the response's web user
   as the email restore does), one run per token (`webRestoreTasks`) whichever API takes the link;
+  `setAutoRestoreWebPurchases(false)` (`autoRestoreWebPurchases`) makes `handleOpen` leave the link
+  to the app's `attributeFromWeb(url:)` (still no attribution); a link taken before `start` waits for
+  the registration (`performWhenUserRegistered`);
   422 codes map to `ApphudWebRestoreResult`: `restore_link_expired`
   with `meta.email` and `restore_link_sent` → `.checkEmail`, `restore_belongs_to_other_user` →
   `.belongsToOtherUser`, anything else → `.failed`; reported to `apphudDidFinishWebRestore`.

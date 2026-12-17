@@ -1058,6 +1058,34 @@ final public class Apphud: NSObject {
     public static func attributeFromWeb(url: URL) async -> ApphudWebRestoreResult {
         await ApphudInternal.shared.webRestore(url: url)
     }
+
+    /**
+     Web paywalls. Turns off the automatic restore by the one-time restore link of a purchase email. On by default.
+
+     With it on, `handleOpen(url:)` and `continueUserActivity(_:)` restore a web purchase by such a link at once: the
+     device then becomes the user who bought it. Turn it off when your app signs users in itself, or must choose the
+     moment: those methods then leave a restore link alone (no restore, no attribution), and the app restores it
+     with `attributeFromWeb(url:)` when it is ready, for example after its own login. Tell a restore link with
+     `isWebRestoreLink(_:)`.
+
+     Call it before the first link reaches the SDK, for example before `Apphud.start`. The setting is not saved.
+
+     - parameter enabled: `false` to restore by links only through `attributeFromWeb(url:)`.
+     */
+    @MainActor
+    public static func setAutoRestoreWebPurchases(_ enabled: Bool) {
+        ApphudInternal.shared.autoRestoreWebPurchases = enabled
+    }
+
+    /**
+     Web paywalls. Whether a link is the one-time restore link of a purchase email,
+     `…/_apphud/open/<store key>?restore_token=…`, in its https or URI scheme form. Restore it with
+     `attributeFromWeb(url:)`. Never log the link or send it anywhere: it gives access to the purchase.
+     */
+    public static func isWebRestoreLink(_ url: URL) -> Bool {
+        if case .restore = ApphudWebLink(url: url) { return true }
+        return false
+    }
     
     /**
      Deferred deep linking backend API.
@@ -1095,6 +1123,7 @@ final public class Apphud: NSObject {
      Web paywall links are handled by the SDK and get no attribution: a return from a web paywall
      (`/_apphud/return`, reported to `ApphudDelegate.apphudDidFinishWebPaywallReturn(_:)`) and the one-time restore
      link of a purchase email (`/_apphud/open/…?restore_token=…`, reported to `ApphudDelegate.apphudDidFinishWebRestore(_:)`).
+     A restore link is left to the app after `setAutoRestoreWebPurchases(false)`.
      */
     public static func handleOpen(url: URL) {
         ApphudInternal.shared.handleOpenURL(url)

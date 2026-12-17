@@ -282,6 +282,9 @@ final class ApphudInternal: NSObject {
     @MainActor internal var webPaywallReturnTask: Task<ApphudWebPaywallReturnResult, Never>?
     /// One restore per token: the same link handled twice (by `handleOpen(url:)` and by the app) gets one answer.
     @MainActor internal var webRestoreTasks: [String: Task<ApphudWebRestoreResult, Never>] = [:]
+    /// `false`: `handleOpen(url:)` / `continueUserActivity` leave a restore link to the app
+    /// (`Apphud.setAutoRestoreWebPurchases(_:)`).
+    @MainActor internal var autoRestoreWebPurchases = true
     @MainActor internal var webPaywallForegroundRefreshAt: Date?
     internal var webPaywallDefaults = UserDefaults.standard
     /// The pauses between the customer updates of a return link, in seconds; about the 15 s the page waits for the

@@ -138,6 +138,8 @@ Here are some primary methods:
 - ``Apphud/handleWebPaywallReturn(url:)``
 - ``Apphud/attributeFromWeb(url:)``
 - ``Apphud/attributeFromWeb(data:)``
+- ``Apphud/setAutoRestoreWebPurchases(_:)``
+- ``Apphud/isWebRestoreLink(_:)``
 - ``ApphudWebPaywallReturnResult``
 - ``ApphudWebRestoreResult``
 
