@@ -1013,6 +1013,7 @@ final public class Apphud: NSObject {
 
         The callback returns `true` if the user is successfully attributed via the web and includes the updated `ApphudUser` object.
         After this callback, you can check the `Apphud.hasPremiumAccess()` method, which should return `true` if the user has premium access.
+        The SDK waits for the user registration first. The callback returns `false` when that registration fails, or when the user logs out before the request is done.
 
         - Parameters:
           - data: A dictionary containing the attribution data.
@@ -1031,7 +1032,8 @@ final public class Apphud: NSObject {
        `apphud_user_email`. To restore a web paywall purchase on a new device, ask the user for the purchase email and
        pass it here: Apphud sends a one-time restore link to that email (`.checkEmail`).
      - Returns: `.restored` with the updated user (check `Apphud.hasPremiumAccess()` for the access), `.checkEmail`,
-       `.belongsToOtherUser`, or `.failed`.
+       `.belongsToOtherUser`, or `.failed`. `.failed` also when the user registration fails, or when the user logs out
+       before the request is done.
      */
     @MainActor
     public static func attributeFromWeb(data: [AnyHashable: Any]) async -> ApphudWebRestoreResult {

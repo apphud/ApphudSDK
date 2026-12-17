@@ -370,7 +370,13 @@ extension ApphudInternal {
         }
 
         apphudLog("Found a match from web click, updating User ID to \(userId)", forceDisplay: true)
-        self.performWhenUserRegistered {
+        let generation = receiptSessionGeneration
+        // Answered when registration fails or a logout clears the wait too: an awaiting caller must not hang.
+        self.performWhenUserRegistered(allowFailure: true) {
+            if let error = self.webRestoreCannotStart(generation: generation, needsUser: true) {
+                completion(false, self.currentUser, error)
+                return
+            }
             if !userId.isEmpty {
                 // The web user's id is known: a plain identify, no from_web2web.
                 self.applyIdentify(userID: userId)
@@ -392,16 +398,17 @@ extension ApphudInternal {
     internal func restoreWebPurchase(token: String, completion: @escaping (Bool, ApphudUser?, Error?) -> Void) {
         apphudLog("Restoring a web purchase by its link", forceDisplay: true)
         let params: [String: Any] = ["from_web2web": true, ApphudWebLink.restoreTokenKey: token]
+        let generation = receiptSessionGeneration
         // Answered even when registration fails: the restore request then goes on its own.
         self.performWhenUserRegistered(allowFailure: true) {
-            // Answered on a logout before `Apphud.start` too, when no request is ever sent nor answered.
-            guard self.httpClient != nil else {
-                completion(false, self.currentUser, ApphudError(message: "Apphud SDK is not started"))
+            // Answered on a logout too, before `Apphud.start` or after: the link was for the user who logged out.
+            if let error = self.webRestoreCannotStart(generation: generation, needsUser: false) {
+                completion(false, self.currentUser, error)
                 return
             }
             if self.isIdentityV1 {
                 self.updateUser(fields: params) { (result, _, data, error, _, _, _) in
-                    self.finishWebAttributionV1(result: result, data: data, error: error, completion: completion)
+                    self.finishWebAttributionV1(result: result, data: data, error: error, generation: generation, completion: completion)
                 }
             } else {
                 self.sendWebRestore(params: params, completion: completion)
@@ -448,20 +455,47 @@ extension ApphudInternal {
         }
 
         apphudLog("Found a match from web click, updating User ID to \(userId)", forceDisplay: true)
-        self.performWhenUserRegistered {
+        let generation = receiptSessionGeneration
+        // Answered when registration fails or a logout clears the wait too: an awaiting caller must not hang.
+        self.performWhenUserRegistered(allowFailure: true) {
+            if let error = self.webRestoreCannotStart(generation: generation, needsUser: true) {
+                completion(false, self.currentUser, error)
+                return
+            }
             self.updateUser(fields: params) { (result, _, data, error, _, _, _) in
-                self.finishWebAttributionV1(result: result, data: data, error: error, completion: completion)
+                self.finishWebAttributionV1(result: result, data: data, error: error, generation: generation, completion: completion)
             }
         }
     }
 
-    /// Identity version 1: the response's customer becomes the current one, its user id too (`checkUserID`).
-    private func finishWebAttributionV1(result: Bool, data: Data?, error: Error?, completion: @escaping (Bool, ApphudUser?, Error?) -> Void) {
-        guard result else {
-            Task { @MainActor in completion(false, self.currentUser, error) }
-            return
-        }
-        Task {
+    /// Why a web restore or web-to-web request that waited for registration must not go out: `nil` when it may.
+    /// A logout since the call (a new session generation; in v1 the device id is cleared first) ends it, as does an
+    /// SDK that was never started. `needsUser`: the request identifies the device, so it needs a registered user.
+    @MainActor
+    private func webRestoreCannotStart(generation: UUID, needsUser: Bool) -> ApphudError? {
+        guard httpClient != nil else { return ApphudError(message: "Apphud SDK is not started") }
+        guard isSameWebRestoreUser(generation) else { return Self.webRestoreLoggedOut }
+        if needsUser && currentUser == nil { return ApphudError(message: "Web attribution failed: the user is not registered") }
+        return nil
+    }
+
+    /// No logout since the web restore was asked for.
+    @MainActor
+    private func isSameWebRestoreUser(_ generation: UUID) -> Bool {
+        receiptSessionGeneration == generation && (!isIdentityV1 || !currentDeviceID.isEmpty)
+    }
+
+    private static let webRestoreLoggedOut = ApphudError(message: "Web attribution canceled because the user logged out")
+
+    /// Identity version 1: the response's customer becomes the current one, its user id too (`checkUserID`). A
+    /// response that comes after a logout is dropped: v1 requests carry no identity context.
+    private func finishWebAttributionV1(result: Bool, data: Data?, error: Error?, generation: UUID, completion: @escaping (Bool, ApphudUser?, Error?) -> Void) {
+        Task { @MainActor in
+            guard result else { completion(false, self.currentUser, error); return }
+            guard self.isSameWebRestoreUser(generation) else {
+                completion(false, self.currentUser, Self.webRestoreLoggedOut)
+                return
+            }
             let changes = await self.parseUser(data: data)
 
             Task { @MainActor in

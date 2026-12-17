@@ -15,7 +15,12 @@ private final class WebHTTPClient: ApphudHttpClient {
     }
     @MainActor var requests: [Request] = []
     @MainActor var answers: [Answer] = []
-    override var canRetry: Bool { false }
+    /// `true`: what waits for the registration keeps waiting, as when the registration is retried.
+    nonisolated(unsafe) var registrationRetries = false
+    override var canRetry: Bool { registrationRetries }
+    /// `true`: customer answers wait in `heldAnswers` until the test lets them go.
+    @MainActor var holdsAnswers = false
+    @MainActor var heldAnswers: [() -> Void] = []
 
     @MainActor var customerRequests: [Request] { requests.filter { $0.path == .customers } }
 
@@ -29,7 +34,8 @@ private final class WebHTTPClient: ApphudHttpClient {
                 callback?(true, nil, nil, nil, 200, 0, 0)
                 return
             }
-            callback?(answer.success, nil, answer.data, answer.error, answer.success ? 201 : 422, 0, 0)
+            let send: () -> Void = { callback?(answer.success, nil, answer.data, answer.error, answer.success ? 201 : 422, 0, 0) }
+            if holdsAnswers { heldAnswers.append(send) } else { send() }
         }
     }
 }
@@ -444,6 +450,87 @@ final class ApphudWebPaywallTests: XCTestCase {
         XCTAssertEqual(client.customerRequests.compactMap { $0.params["restore_token"] as? String }, ["secret-token"])
     }
 
+    func testRestoreWaitingForTheRegistrationEndsOnALogout() async throws {
+        let (sdk, client, _) = try makeSDK()
+        client.registrationRetries = true
+        sdk.currentUser = nil // the registration of `Apphud.start` goes on
+
+        let restore = Task { await sdk.webRestore(attributionData: ["restore_token": "token"]) }
+        let waits = await until { sdk.pendingUserRegistrationCallbackCount == 1 }
+        XCTAssertTrue(waits)
+        await sdk.logout(anonymousID: "anon-2")
+        let result = await restore.value
+
+        XCTAssertEqual(describe(result), "failed")
+        XCTAssertTrue(client.customerRequests.isEmpty, "the link was for the user who logged out")
+    }
+
+    func testRestoreWaitingForTheRegistrationEndsOnALogoutOfIdentityVersion1() async throws {
+        let (sdk, client, _) = try makeSDK()
+        client.registrationRetries = true
+        sdk.identityVersion = .v1
+        sdk.currentDeviceID = "DEVICE-1"
+        sdk.currentUser = nil
+
+        let restore = Task { await sdk.webRestore(attributionData: ["restore_token": "token"]) }
+        let waits = await until { sdk.pendingUserRegistrationCallbackCount == 1 }
+        XCTAssertTrue(waits)
+        // A version 1 logout, without its Keychain reset: the device id goes, then what waits is answered.
+        sdk.currentDeviceID = ""
+        sdk.performAllUserFailedBlocks()
+        let result = await restore.value
+
+        XCTAssertEqual(describe(result), "failed")
+        XCTAssertTrue(client.customerRequests.isEmpty)
+    }
+
+    func testRestoreAnsweredAfterALogoutOfIdentityVersion1IsNotApplied() async throws {
+        let (sdk, client, _) = try makeSDK()
+        sdk.identityVersion = .v1
+        sdk.currentDeviceID = "DEVICE-1"
+        sdk.v1UserID = "USER-1"
+        client.answers = [answer(premium: true, customerID: "buyer-customer", userID: "buyer")]
+        client.holdsAnswers = true
+
+        let restore = Task { await sdk.webRestore(attributionData: ["restore_token": "token"]) }
+        let sent = await until { client.heldAnswers.count == 1 }
+        XCTAssertTrue(sent)
+        sdk.currentDeviceID = "" // the start of a version 1 logout
+        sdk.receiptSessionGeneration = UUID()
+        client.heldAnswers.removeFirst()()
+        let result = await restore.value
+
+        XCTAssertEqual(describe(result), "failed")
+        XCTAssertNotEqual(sdk.currentUser?.userId, "buyer", "the customer of the restore is not taken")
+        XCTAssertNotEqual(sdk.v1UserID, "buyer")
+    }
+
+    func testRestoreByEmailIsAnsweredOnALogout() async throws {
+        for version in [ApphudIdentityVersion.v2, .v1] {
+            let (sdk, client, _) = try makeSDK()
+            client.registrationRetries = true
+            sdk.identityVersion = version
+            sdk.currentDeviceID = "DEVICE-1"
+            sdk.currentUser = nil
+            let box = ResultBox()
+
+            Task { @MainActor in box.result = await sdk.webRestore(attributionData: ["email": "buyer@example.com"]) }
+            let waits = await until { sdk.pendingUserRegistrationCallbackCount == 1 }
+            XCTAssertTrue(waits, "\(version)")
+            if version == .v2 {
+                await sdk.logout(anonymousID: "anon-2")
+            } else {
+                sdk.currentDeviceID = ""
+                sdk.performAllUserFailedBlocks()
+            }
+            let answered = await until { box.result != nil }
+
+            XCTAssertTrue(answered, "an awaiting caller must not hang: \(version)")
+            XCTAssertEqual(box.result.map(describe), "failed", "\(version)")
+            XCTAssertTrue(client.customerRequests.isEmpty, "\(version)")
+        }
+    }
+
     func testTellsARestoreLink() {
         XCTAssertTrue(Apphud.isWebRestoreLink(URL(string: "https://app.aphd.cc/_apphud/open/key?restore_token=t")!))
         XCTAssertTrue(Apphud.isWebRestoreLink(URL(string: "app://app.aphd.cc/_apphud/open/key/?restore_token=t")!))
@@ -578,6 +665,10 @@ final class ApphudWebPaywallTests: XCTestCase {
     }
 
     // MARK: - Helpers
+
+    @MainActor private final class ResultBox {
+        var result: ApphudWebRestoreResult?
+    }
 
     private func makeSDK() throws -> (ApphudInternal, WebHTTPClient, WebDelegate) {
         let fileNames = [ApphudUserCacheKey, ApphudPaywallsCacheKey, ApphudPlacementsCacheKey]

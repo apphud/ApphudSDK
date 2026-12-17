@@ -700,7 +700,11 @@ compatibility only; it never starts a payment.
   as the email restore does), one run per token (`webRestoreTasks`) whichever API takes the link;
   `setAutoRestoreWebPurchases(false)` (`autoRestoreWebPurchases`) makes `handleOpen` leave the link
   to the app's `attributeFromWeb(url:)` (still no attribution); a link taken before `start` waits for
-  the registration (`performWhenUserRegistered`);
+  the registration (`performWhenUserRegistered`); every web restore and web-to-web attribution
+  (token, email, `aph_user_id`) waits with `allowFailure`, so a failed registration or a logout
+  answers it with `.failed` instead of leaving an awaiting caller suspended, and a logout since the
+  call (`receiptSessionGeneration`; in `.v1` also the cleared device id) stops the request and drops
+  a `.v1` answer that comes after it (`webRestoreCannotStart`, `finishWebAttributionV1`);
   422 codes map to `ApphudWebRestoreResult`: `restore_link_expired`
   with `meta.email` and `restore_link_sent` → `.checkEmail`, `restore_belongs_to_other_user` →
   `.belongsToOtherUser`, anything else → `.failed`; reported to `apphudDidFinishWebRestore`.
