@@ -1258,19 +1258,6 @@ final public class Apphud: NSObject {
     }
 
     /**
-     Opens the web paywall of the placement in the default browser. See `showWebPaywall(placement:debug:)`.
-
-     - parameter completion: `nil` when the page opened, otherwise the reason it did not.
-     */
-    @MainActor
-    public static func showWebPaywall(placement: ApphudPlacement, debug: Bool = false,
-                                      completion: @escaping (ApphudError?) -> Void) {
-        Task { @MainActor in
-            completion(await ApphudInternal.shared.showWebPaywall(placement: placement, debug: debug))
-        }
-    }
-
-    /**
      Handles the return from a web paywall: `https://<subdomain>.<landing domain>/_apphud/return?status=success`.
      Updates the customer until the user has premium access, up to about 20 seconds.
 

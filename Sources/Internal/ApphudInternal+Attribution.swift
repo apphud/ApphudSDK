@@ -474,26 +474,18 @@ extension ApphudInternal {
     @MainActor
     private func webRestoreCannotStart(generation: UUID, needsUser: Bool) -> ApphudError? {
         guard httpClient != nil else { return ApphudError(message: "Apphud SDK is not started") }
-        guard isSameWebRestoreUser(generation) else { return Self.webRestoreLoggedOut }
+        guard isSameWebUser(generation: generation) else { return Self.webUserChanged }
         if needsUser && currentUser == nil { return ApphudError(message: "Web attribution failed: the user is not registered") }
         return nil
     }
-
-    /// No logout since the web restore was asked for.
-    @MainActor
-    private func isSameWebRestoreUser(_ generation: UUID) -> Bool {
-        receiptSessionGeneration == generation && (!isIdentityV1 || !currentDeviceID.isEmpty)
-    }
-
-    private static let webRestoreLoggedOut = ApphudError(message: "Web attribution canceled because the user logged out")
 
     /// Identity version 1: the response's customer becomes the current one, its user id too (`checkUserID`). A
     /// response that comes after a logout is dropped: v1 requests carry no identity context.
     private func finishWebAttributionV1(result: Bool, data: Data?, error: Error?, generation: UUID, completion: @escaping (Bool, ApphudUser?, Error?) -> Void) {
         Task { @MainActor in
             guard result else { completion(false, self.currentUser, error); return }
-            guard self.isSameWebRestoreUser(generation) else {
-                completion(false, self.currentUser, Self.webRestoreLoggedOut)
+            guard self.isSameWebUser(generation: generation) else {
+                completion(false, self.currentUser, Self.webUserChanged)
                 return
             }
             let changes = await self.parseUser(data: data)
@@ -525,8 +517,7 @@ extension ApphudInternal {
     private func finishWebAttribution(result: Bool, data: Data?, error: Error?, adoptFrom: (customer: String?, identity: ApphudIdentity)?, context: ApphudIdentityContext?, completion: @escaping (Bool, ApphudUser?, Error?) -> Void) {
         Task { @MainActor in
             guard result else { completion(false, self.currentUser, error); return }
-            let changed = ApphudError(message: "Web attribution canceled because the user changed")
-            guard self.isCurrentUserResponse(context) else { completion(false, self.currentUser, changed); return }
+            guard self.isCurrentUserResponse(context) else { completion(false, self.currentUser, Self.webUserChanged); return }
             // This response is allowed to identify the matched web user. Publish it and its
             // deferred product callbacks under that accepted identity, not the old anonymous epoch.
             if let adoptFrom,
@@ -536,7 +527,7 @@ extension ApphudInternal {
             }
             let accepted = self.userResponseContext()
             let changes = await self.parseUser(data: data, context: accepted)
-            guard self.isCurrentUserResponse(accepted) else { completion(false, self.currentUser, changed); return }
+            guard self.isCurrentUserResponse(accepted) else { completion(false, self.currentUser, Self.webUserChanged); return }
             self.notifyAboutUpdates(changes)
             completion(true, self.currentUser, nil)
         }

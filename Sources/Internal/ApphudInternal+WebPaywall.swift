@@ -276,8 +276,8 @@ extension ApphudInternal {
                 guard Date().timeIntervalSince(started) + delay <= webPaywallReturnTimeout else { break }
                 try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             }
-            guard isSameWebPaywallUser(generation: generation, context: context) else {
-                result = .failed(Self.webPaywallUserChanged)
+            guard isSameWebUser(generation: generation, context: context) else {
+                result = .failed(Self.webUserChanged)
                 break
             }
             // The loop is the retry: one attempt per update keeps the return near the time it waits for.
@@ -292,8 +292,8 @@ extension ApphudInternal {
             case .userChanged(let error):
                 result = .failed(error)
             }
-            if result == nil, !isSameWebPaywallUser(generation: generation, context: context) {
-                result = .failed(Self.webPaywallUserChanged)
+            if result == nil, !isSameWebUser(generation: generation, context: context) {
+                result = .failed(Self.webUserChanged)
             }
             if result != nil { break }
         }
@@ -307,14 +307,15 @@ extension ApphudInternal {
         return final
     }
 
-    static var webPaywallUserChanged: ApphudError {
-        ApphudError(message: "The user changed while the customer was updated after a web paywall")
+    /// A web paywall return, web restore or web-to-web request ended by a logout or another user.
+    static var webUserChanged: ApphudError {
+        ApphudError(message: "Web paywall request canceled because the user changed")
     }
 
-    /// No logout and no other user since `generation` and `context` were taken. Identity version 1 has no context:
-    /// the generation changes at the end of its logout, the device id goes at its start.
+    /// No logout since `generation` was taken, and with a `context` no other user either. Identity version 1 has no
+    /// context: the generation changes at the end of its logout, the device id goes at its start.
     @MainActor
-    private func isSameWebPaywallUser(generation: UUID, context: ApphudIdentityContext?) -> Bool {
+    internal func isSameWebUser(generation: UUID, context: ApphudIdentityContext? = nil) -> Bool {
         receiptSessionGeneration == generation && isCurrentUserResponse(context) &&
             (!isIdentityV1 || !currentDeviceID.isEmpty)
     }
@@ -326,22 +327,22 @@ extension ApphudInternal {
         guard httpClient != nil else { return .failed(ApphudError(message: "Apphud SDK is not started")) }
         let generation = receiptSessionGeneration
         let context = userResponseContext()
-        guard isSameWebPaywallUser(generation: generation, context: context) else {
-            return .userChanged(Self.webPaywallUserChanged)
+        guard isSameWebUser(generation: generation, context: context) else {
+            return .userChanged(Self.webUserChanged)
         }
         let response: (Bool, Data?, Error?) = await withCheckedContinuation { continuation in
             updateUser(fields: [:], responseContext: context, retry: retry) { done, _, data, error, _, _, _ in
                 continuation.resume(returning: (done, data, error))
             }
         }
-        guard isSameWebPaywallUser(generation: generation, context: context) else {
-            return .userChanged(Self.webPaywallUserChanged)
+        guard isSameWebUser(generation: generation, context: context) else {
+            return .userChanged(Self.webUserChanged)
         }
         guard response.0 else { return .failed(response.2 ?? ApphudError(message: "Failed to update the customer")) }
 
         let changes = await parseUser(data: response.1, context: context)
-        guard isSameWebPaywallUser(generation: generation, context: context) else {
-            return .userChanged(Self.webPaywallUserChanged)
+        guard isSameWebUser(generation: generation, context: context) else {
+            return .userChanged(Self.webUserChanged)
         }
         notifyAboutUpdates(changes)
         return .updated
@@ -424,13 +425,10 @@ extension ApphudInternal {
             }
         }
 
-        let result: ApphudWebRestoreResult
         if response.0, let user = response.1 {
-            result = .restored(user)
-        } else {
-            result = Self.webRestoreResult(error: response.2, email: email)
+            return .restored(user)
         }
-        return result
+        return Self.webRestoreResult(error: response.2, email: email)
     }
 
     /// The backend's answer to a failed restore. `email`: the one the restore was by, if any.

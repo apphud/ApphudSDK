@@ -18,13 +18,9 @@ public class ApphudPaywallScreen: Codable {
     public var defaultURL: String?
     public var urls: [String: String]
 
-    /**
-     Web paywall only: the address of the hosted web paywall page. `nil` for any other screen.
-
-     Do not open this address as is. Use `Apphud.webPaywallURL(placement:debug:)`, which adds the customer,
-     paywall, placement and experiment variation to it.
-     */
-    public var url: String?
+    /// Web paywall only: the address of the hosted web paywall page, `nil` for any other screen. Never opened as is:
+    /// `Apphud.webPaywallURL(placement:debug:)` adds the customer, paywall, placement and experiment variation to it.
+    internal var url: String?
 
     /// True when the screen is a web paywall, which opens in the external browser.
     internal var isWebPaywall: Bool {
