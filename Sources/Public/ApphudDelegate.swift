@@ -110,6 +110,24 @@ public protocol ApphudDelegate {
      - Note: This is the point at which you can be sure that all placement data, including paywalls and associated StoreKit products, is available for use.
      */
     func placementsDidFullyLoad(placements: [ApphudPlacement])
+
+    /**
+     Called when the SDK finished a return from a web paywall: a return link passed to `Apphud.handleOpen(url:)`,
+     `Apphud.continueUserActivity(_:)` or `Apphud.handleWebPaywallReturn(url:completion:)`.
+
+     - parameter result: `.success` when the user has premium access, `.pending` when the purchase is not in Apphud yet.
+     - Note: When you call `handleWebPaywallReturn(url:completion:)`, its completion gets the same result.
+     */
+    func apphudDidFinishWebPaywallReturn(_ result: ApphudWebPaywallReturnResult)
+
+    /**
+     Called when the SDK finished a restore by the one-time link from a web purchase email: a link passed to
+     `Apphud.handleOpen(url:)`, `Apphud.continueUserActivity(_:)` or `Apphud.attributeFromWeb(url:)`.
+
+     - parameter result: Tell the user to check the email on `.checkEmail`.
+     - Note: When you call `attributeFromWeb(url:)`, it returns the same result.
+     */
+    func apphudDidFinishWebRestore(_ result: ApphudWebRestoreResult)
 }
 
 @available(macOS 10.14.4, *)
@@ -125,4 +143,6 @@ public extension ApphudDelegate {
     func userDidLoad(user: ApphudUser) {}
     func paywallsDidFullyLoad(paywalls: [ApphudPaywall]) {}
     func placementsDidFullyLoad(placements: [ApphudPlacement]) {}
+    func apphudDidFinishWebPaywallReturn(_ result: ApphudWebPaywallReturnResult) {}
+    func apphudDidFinishWebRestore(_ result: ApphudWebRestoreResult) {}
 }

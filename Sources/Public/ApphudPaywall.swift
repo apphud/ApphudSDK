@@ -84,6 +84,16 @@ public class ApphudPaywall: NSObject, Codable, ObservableObject {
         screen?.name
     }
 
+    /**
+     True when the paywall's Screen is a web paywall: a page that Apphud hosts, where the user pays with Stripe or Paddle.
+
+     Open it in the external browser with the URL from `Apphud.webPaywallURL(placement:debug:)`. The SDK does not show it
+     in a web view and does not send `paywall_shown` for it: the page sends its own events.
+     */
+    @objc public var isWebPaywall: Bool {
+        screen?.isWebPaywall ?? false
+    }
+
     private var paywallExperimentName: String?
     private var paywallVariationName: String?
 

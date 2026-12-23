@@ -31,6 +31,12 @@ public class ApphudError: NSError, @unchecked Sendable {
 
     var attempts: Int?
 
+    /// The `code` of the backend's first error in a 422 answer, such as `restore_link_expired`.
+    var apiErrorCode: String?
+
+    /// The `meta` of that error, when the backend sent one.
+    var apiErrorMeta: [String: Any]?
+
     public func networkIssue() -> Bool {
         let noInternetErrors = [NSURLErrorNotConnectedToInternet, NSURLErrorCannotConnectToHost, NSURLErrorCannotFindHost, APPHUD_ERROR_NO_INTERNET]
         return noInternetErrors.contains(code)

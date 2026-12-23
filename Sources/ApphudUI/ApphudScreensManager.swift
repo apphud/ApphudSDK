@@ -28,7 +28,8 @@ internal class ApphudScreensManager {
     internal func preloadPlacements(identifiers: [String]) {
         ApphudInternal.shared.fetchOfferingsFull(maxAttempts: APPHUD_DEFAULT_RETRIES) { _ in
             for placement in ApphudInternal.shared.placements {
-                if identifiers.contains(placement.identifier), let p = placement.paywall {
+                // A web paywall opens in the browser: nothing to preload.
+                if identifiers.contains(placement.identifier), let p = placement.paywall, !p.isWebPaywall {
                     self.preloadPaywall(p)
                 }
             }
@@ -82,7 +83,10 @@ internal class ApphudScreensManager {
         }
 
         guard paywall.hasVisualPaywall() else {
-            let e = ApphudError(message: "Paywall \(paywall.identifier) has no visual URL", code: APPHUD_PAYWALL_SCREEN_NOT_FOUND)
+            let message = paywall.isWebPaywall
+                ? "Paywall \(paywall.identifier) is a web paywall: open Apphud.webPaywallURL(placement:debug:) in the external browser"
+                : "Paywall \(paywall.identifier) has no visual URL"
+            let e = ApphudError(message: message, code: APPHUD_PAYWALL_SCREEN_NOT_FOUND)
             apphudLog(e.localizedDescription, forceDisplay: true)
             throw e
         }
