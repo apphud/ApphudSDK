@@ -48,6 +48,11 @@ class ApphudLoggerService {
     // MARK: - Paywalls logs
 
     internal func paywallShown(paywall: ApphudPaywall) {
+        // The web paywall page sends its own paywall_shown: one from the app too would count the show twice.
+        guard !paywall.isWebPaywall else {
+            apphudLog("Skipping paywall_shown of web paywall \(paywall.identifier): the page sends its own events")
+            return
+        }
         ApphudInternal.shared.trackPaywallEvent(params: ["name": "paywall_shown", "properties": ["paywall_id": paywall.id, "placement_id": paywall.placementId, "variation_identifier": paywall.variationIdentifier, "experiment_id": paywall.experimentId].compactMapValues { $0 } ])
     }
 

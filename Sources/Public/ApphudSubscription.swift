@@ -120,22 +120,32 @@ public class ApphudSubscription: Codable {
      */
     @objc public let isIntroductoryActivated: Bool
 
+    /**
+     Stripe and Paddle subscriptions only: a permanent link to the payment provider's customer portal, where the user
+     cancels the subscription, changes the plan or the card. `nil` for App Store and Google Play subscriptions.
+
+     Show it in your settings screen as "Manage subscription" and open it in the browser.
+     */
+    @objc public let managementURL: URL?
+
     @objc internal let id: String
 
+    /// The permission group of the product. Empty when the product has none: the backend sends `null` for a web
+    /// product outside every group.
     @objc internal let groupId: String
 
     // MARK: - Private methods
 
     required public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: ApphudIAPCodingKeys.self)
-        (self.id, self.expiresDate, self.productId, self.canceledAt, self.startedAt, self.isInRetryBilling, self.isAutorenewEnabled, self.isIntroductoryActivated, self.isSandbox, self.isLocal, self.groupId, self.status, self.originalTransactionId, self.upcomingProductId) = try Self.decodeValues(from: values)
+        (self.id, self.expiresDate, self.productId, self.canceledAt, self.startedAt, self.isInRetryBilling, self.isAutorenewEnabled, self.isIntroductoryActivated, self.isSandbox, self.isLocal, self.groupId, self.status, self.originalTransactionId, self.upcomingProductId, self.managementURL) = try Self.decodeValues(from: values)
     }
 
     internal init(with values: KeyedDecodingContainer<ApphudIAPCodingKeys>) throws {
-        (self.id, self.expiresDate, self.productId, self.canceledAt, self.startedAt, self.isInRetryBilling, self.isAutorenewEnabled, self.isIntroductoryActivated, self.isSandbox, self.isLocal, self.groupId, self.status, self.originalTransactionId, self.upcomingProductId) = try Self.decodeValues(from: values)
+        (self.id, self.expiresDate, self.productId, self.canceledAt, self.startedAt, self.isInRetryBilling, self.isAutorenewEnabled, self.isIntroductoryActivated, self.isSandbox, self.isLocal, self.groupId, self.status, self.originalTransactionId, self.upcomingProductId, self.managementURL) = try Self.decodeValues(from: values)
     }
 
-    private static func decodeValues(from values: KeyedDecodingContainer<ApphudIAPCodingKeys>) throws -> (String, Date, String, Date?, Date, Bool, Bool, Bool, Bool, Bool, String, ApphudSubscriptionStatus, String?, String?) {
+    private static func decodeValues(from values: KeyedDecodingContainer<ApphudIAPCodingKeys>) throws -> (String, Date, String, Date?, Date, Bool, Bool, Bool, Bool, Bool, String, ApphudSubscriptionStatus, String?, String?, URL?) {
 
         let expiresDateString = try values.decode(String.self, forKey: .expiresAt)
         guard let expDate = expiresDateString.apphudIsoDate else { throw ApphudError(message: "Missing Expires Date") }
@@ -150,12 +160,13 @@ public class ApphudSubscription: Codable {
         let isIntroductoryActivated = try values.decode(Bool.self, forKey: .introductoryActivated)
         let isSandbox = (try values.decode(String.self, forKey: .environment)) == ApphudEnvironment.sandbox.rawValue
         let isLocal = try values.decode(Bool.self, forKey: .local)
-        let groupId = try values.decode(String.self, forKey: .groupId)
+        let groupId = (try? values.decodeIfPresent(String.self, forKey: .groupId)) ?? ""
         let status = try values.decode(ApphudSubscriptionStatus.self, forKey: .status)
         let origID = try? values.decode(String.self, forKey: .originalTransactionId)
         let upcomingProductId = isAutorenewEnabled ? (try? values.decode(String.self, forKey: .autorenewProductId)) : nil
+        let managementURL = (try? values.decodeIfPresent(String.self, forKey: .managementUrl)).flatMap { URL(string: $0) }
 
-        return (id, expiresDate, productId, canceledAt, startedAt, isInRetryBilling, isAutorenewEnabled, isIntroductoryActivated, isSandbox, isLocal, groupId, status, origID, upcomingProductId)
+        return (id, expiresDate, productId, canceledAt, startedAt, isInRetryBilling, isAutorenewEnabled, isIntroductoryActivated, isSandbox, isLocal, groupId, status, origID, upcomingProductId, managementURL)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -175,6 +186,7 @@ public class ApphudSubscription: Codable {
         try container.encode(ApphudIAPKind.autorenewable.rawValue, forKey: .kind)
         try? container.encode(originalTransactionId, forKey: .originalTransactionId)
         try? container.encode(upcomingProductId, forKey: .autorenewProductId)
+        try? container.encodeIfPresent(managementURL?.absoluteString, forKey: .managementUrl)
     }
 
     internal init(product: SKProduct) {
@@ -192,6 +204,7 @@ public class ApphudSubscription: Codable {
         isIntroductoryActivated = status == .trial || status == .intro
         originalTransactionId = nil
         upcomingProductId = product.productIdentifier
+        managementURL = nil
     }
 
     // StoreKit 2 counterpart of the stub initializer above (fallback mode).
@@ -210,6 +223,7 @@ public class ApphudSubscription: Codable {
         isIntroductoryActivated = status == .trial || status == .intro
         originalTransactionId = nil
         upcomingProductId = product.id
+        managementURL = nil
     }
 
     /// A subscription bought again keeps its original transaction id, so a matching id alone doesn't mean

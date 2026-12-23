@@ -128,6 +128,20 @@ Here are some primary methods:
 - ``Apphud/fetchPaywallView(_:maxTimeout:cachePolicy:onDismiss:)``
 - ``Apphud/unloadPaywallScreen(_:)``
 
+#### Web Paywalls
+- ``Apphud/webPaywallURL(placement:debug:)``
+- ``Apphud/showWebPaywall(placementIdentifier:debug:)``
+- ``Apphud/showWebPaywall(placement:debug:)``
+- ``Apphud/showWebPaywall(placementIdentifier:debug:completion:)``
+- ``Apphud/handleWebPaywallReturn(url:completion:)``
+- ``Apphud/handleWebPaywallReturn(url:)``
+- ``Apphud/attributeFromWeb(url:)``
+- ``Apphud/attributeFromWeb(data:)``
+- ``Apphud/setAutoRestoreWebPurchases(_:)``
+- ``Apphud/isWebRestoreLink(_:)``
+- ``ApphudWebPaywallReturnResult``
+- ``ApphudWebRestoreResult``
+
 #### Purchase & Products
 - ``Apphud/purchase(_:callback:)-6dhy3``
 - ``Apphud/purchase(_:)``
@@ -188,6 +202,8 @@ Here are some primary methods:
 - ``ApphudDelegate/apphudShouldStartAppStoreDirectPurchase(_:)``
 - ``ApphudDelegate/apphudDidObservePurchase(result:)``
 - ``ApphudDelegate/handleDeferredTransaction(transaction:)``
+- ``ApphudDelegate/apphudDidFinishWebPaywallReturn(_:)``
+- ``ApphudDelegate/apphudDidFinishWebRestore(_:)``
 
 ### ApphudUIDelegate main methods
 

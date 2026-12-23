@@ -36,7 +36,8 @@ Sources/
     ApphudPlacement.swift            # ApphudPlacement, ApphudPlacementID
     ApphudProduct.swift              # ApphudProduct (`product()` SK2 accessor; `skProduct` deprecated, fed lazily)
     ApphudGroup.swift                # ApphudGroup (permission group) + hasAccess
-    ApphudPaywallScreen.swift        # ApphudPaywallScreen (per-locale URLs → paywallURL with live=true)
+    ApphudPaywallScreen.swift        # ApphudPaywallScreen (per-locale URLs → paywallURL with live=true; `url` of a web paywall)
+    ApphudWebPaywall.swift           # ApphudWebPaywallReturnResult, ApphudWebRestoreResult
     ApphudPaywallScreenController.swift  # iOS: public controller surface, state/cache-policy enums, callbacks
     ApphudRule.swift                 # ApphudRule (rule/screen/paywall ids from notifications/push)
     ApphudRuleScreen.swift           # ApphudRuleScreen (status bar colour, name) from legacy screen JS
@@ -58,6 +59,9 @@ Sources/
                                      # receipt + transaction id + JWS, single-flight) + retry, promo offer signing
     ApphudInternal+Attribution.swift # setAttribution per provider, Apple Ads lookup, deep-link and
                                      # web2web attribution
+    ApphudInternal+WebPaywall.swift  # Web paywalls: ApphudWebLink (/_apphud/return, /_apphud/open restore links),
+                                     # page URL builder, return-link customer refresh, refresh on becoming active,
+                                     # restore result mapping (422 codes)
     ApphudInternal+Eligibility.swift # intro/promo eligibility: SK2 by product id (+ deprecated SKProduct overloads)
     ApphudInternal+Currency.swift    # Storefront / priceLocale currency → customers params
     ApphudInternal+Fallback.swift    # Bundled-JSON paywall fallback, stub purchases (Product / SKProduct); host fallback
