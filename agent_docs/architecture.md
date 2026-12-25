@@ -395,6 +395,8 @@ LoggerService.paywallCheckoutInitiated → event paywall_checkout_initiated
 product.purchase(options:)   (visionOS: purchase(confirmIn: scene, options:))
   ├─> .success(.verified(trx)), trx an ended period the device had before the purchase
   │       → process it and the product's other unfinished transactions, then purchase once more;
+  │         (after a payment sheet the renewal state decides, as the device clock can be ahead; another
+  │         account's transactions StoreKit did not return are not uploaded)
   │         a failed upload, or an old transaction again (APPHUD_OLD_TRANSACTION_RETURNED), is an error
   ├─> .success(.verified(trx))   → processTransaction(trx, jws: verificationResult.jwsRepresentation)
   │       submission error (if any) becomes result.error; transaction stays unfinished for redelivery
@@ -433,6 +435,7 @@ instead of duplicating the upload. `isProcessing(transactionID:)` lets the SK1 o
 see an in-flight id. A transaction rejected because another receipt upload is running
 (`APPHUD_RECEIPT_UPLOAD_BUSY`) is kept in `busyTransactions` and processed when that upload ends:
 left unfinished, it would answer the next purchase of its product and no payment sheet would show.
+The queue waits while a purchase is in flight, because an upload takes `purchasingProduct`.
 
 `handleTransactionResult(_ transaction: StoreKit.Transaction, jws:fromScreen:) -> Error?`
 (`+Purchase.swift`; `handleTransaction` is the `Bool` wrapper) returns nil when nothing

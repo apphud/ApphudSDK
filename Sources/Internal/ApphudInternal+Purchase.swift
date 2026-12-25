@@ -218,8 +218,9 @@ extension ApphudInternal {
         restorePurchasesCallback = nil
     }
 
-    /// Runs a transaction check that was deferred because a purchase was in flight.
+    /// Runs the transaction work that was deferred because a purchase was in flight.
     @MainActor internal func runDeferredTransactionCheckIfNeeded() {
+        ApphudAsyncStoreKit.scheduleBusyTransactions()
         guard deferredTransactionCheck else { return }
         deferredTransactionCheck = false
         setNeedToCheckTransactions()
