@@ -1075,6 +1075,7 @@ final class ApphudInternal: NSObject {
             submittingReceiptRestore = false
             submitReceiptCallbacks.forEach { $0?(logoutError) }
             submitReceiptCallbacks.removeAll()
+            ApphudAsyncStoreKit.forgetBusyTransactions()
             lastUploadedTransactions = []
             submittingTransaction = nil
             // Answer and clear in the same main-actor step: doing it outside would run
@@ -1181,6 +1182,7 @@ final class ApphudInternal: NSObject {
             submittingReceiptRestore = false
             submitReceiptCallbacks.forEach { $0?(logoutError) }
             submitReceiptCallbacks.removeAll()
+            ApphudAsyncStoreKit.forgetBusyTransactions()
             lastUploadedTransactions = []
             submittingTransaction = nil
             // Answer and clear in the same main-actor step: doing it outside would run

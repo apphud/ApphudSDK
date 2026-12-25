@@ -25,6 +25,16 @@ internal class ApphudAsyncStoreKit {
     /// The options of the last StoreKit 2 purchase, kept for tests.
     internal var lastPurchaseOptions = Set<Product.PurchaseOption>()
 
+    /// The StoreKit call that shows the payment sheet; tests replace it, because StoreKitTest never
+    /// answers a purchase with an old transaction as the App Store does.
+    @MainActor internal var startPurchase: (Product, Any?, Set<Product.PurchaseOption>) async throws -> Product.PurchaseResult = { product, scene, options in
+        #if os(iOS) || os(tvOS) || os(macOS) || os(watchOS)
+        return try await product.purchase(options: options)
+        #else
+        return try await product.purchase(confirmIn: (scene as! UIScene), options: options)
+        #endif
+    }
+
     /// Touching this method forces the lazy singleton (and both listeners) to start.
     func startObserving() {}
 
@@ -115,23 +125,36 @@ internal class ApphudAsyncStoreKit {
         // StoreKit 2 may answer a purchase of the subscription already active on the device by
         // itself, so the result is judged against the state before the purchase.
         let activeBefore = await Self.activeSubscriptionState(for: product)
-        let purchaseStart = Date()
+        let knownBefore = activeBefore == nil ? await Self.knownTransactionIDs(of: product) : []
+        var purchaseStart = Date()
 
         do {
 
             ApphudLoggerService.shared.paywallCheckoutInitiated(apphudProduct: apphudProduct, productId: product.id, screenId: nil)
             apphudLog("Starting StoreKit2 purchase of \(product.id), options: \(options.count)", forceDisplay: true)
-            #if os(iOS) || os(tvOS) || os(macOS) || os(watchOS)
-            let result = try await product.purchase(options: options)
-            #else
-            let result = try await product.purchase(confirmIn: (scene as! UIScene), options: options)
-            #endif
+            var result = try await startPurchase(product, scene, options)
             apphudLog("StoreKit2 purchase returned for \(product.id)", forceDisplay: true)
 
             var transaction: StoreKit.Transaction?
             var transactionJws: String?
             var purchaseError: Error?
             var isPendingPurchase = false
+
+            // While an expired period of the subscription is unfinished, StoreKit answers a purchase
+            // with it and shows no payment sheet. Process what is left, then really purchase.
+            var returnedOld = false
+            if let old = Self.oldTransaction(in: result, knownBefore: knownBefore) {
+                apphudLog("StoreKit2 returned the old transaction [\(old.unsafePayloadValue.id), \(product.id)] instead of a purchase, processing it and purchasing again", forceDisplay: true)
+                if let error = await Self.processOldTransactions(of: product, returned: old) {
+                    throw error
+                }
+                // The upload above clears it; the purchase below still belongs to this product.
+                ApphudInternal.shared.purchasingProduct = apphudProduct
+                purchaseStart = Date()
+                result = try await startPurchase(product, scene, options)
+                apphudLog("StoreKit2 repeated purchase returned for \(product.id)", forceDisplay: true)
+                returnedOld = Self.oldTransaction(in: result, knownBefore: knownBefore) != nil
+            }
 
             var returnedUnchanged = false
             if let activeBefore, case .success(.verified(let trx)) = result, trx.id == activeBefore.transactionID {
@@ -143,6 +166,11 @@ internal class ApphudAsyncStoreKit {
             switch result {
             case .success(let verificationResult):
                 switch verificationResult {
+                case .verified(let trx) where returnedOld:
+                    apphudLog("StoreKit2 returned the old transaction [\(trx.id), \(trx.productID)] again; nothing was purchased", forceDisplay: true)
+                    let notProcessed = ApphudError(message: "StoreKit returned an old transaction of \(trx.productID) and did not process the purchase", code: APPHUD_OLD_TRANSACTION_RETURNED)
+                    ApphudLoggerService.shared.paywallPaymentError(paywallId: apphudProduct?.paywallId, placementId: apphudProduct?.placementId, productId: product.id, error: notProcessed.apphudErrorMessage())
+                    purchaseError = notProcessed
                 case .verified(let trx) where returnedUnchanged:
                     // The existing transaction came back without the App Store being contacted:
                     // nothing was bought, so it is neither submitted nor reported as a purchase.
@@ -179,7 +207,7 @@ internal class ApphudAsyncStoreKit {
                 // submission the backend rejected must surface that error — clients
                 // gating on `result.error == nil` would otherwise unlock without a
                 // validated purchase. The transaction stays unfinished and retried.
-                let submitError = await Self.processTransaction(transaction, jws: transactionJws, fromScreen: fromScreen)
+                let submitError = await Self.processWhenIdle(transaction, jws: transactionJws, fromScreen: fromScreen)
                 if purchaseError == nil {
                     purchaseError = submitError
                 }
@@ -252,7 +280,39 @@ internal class ApphudAsyncStoreKit {
         processingTransactions[transaction.id] = task
         let submitError = await task.value
         processingTransactions[transaction.id] = nil
+        if (submitError as? ApphudError)?.code == APPHUD_RECEIPT_UPLOAD_BUSY {
+            busyTransactions[transaction.id] = (transaction, jws)
+            // The upload that was in the way may have ended before this line.
+            if ApphudInternal.shared.submittingTransaction == nil { scheduleBusyTransactions() }
+        }
         return submitError
+    }
+
+    /// Transactions rejected because another receipt upload was running. StoreKit redelivers an
+    /// unfinished transaction only at the next launch, and until then answers a purchase of its
+    /// product with it, so they are processed again as soon as that upload ends.
+    @MainActor private static var busyTransactions = [UInt64: (transaction: StoreKit.Transaction, jws: String?)]()
+    @MainActor private static var busyTransactionsTask: Task<Void, Never>?
+
+    /// After a logout they wait for StoreKit to redeliver them, as every other unfinished transaction does.
+    @MainActor
+    internal static func forgetBusyTransactions() {
+        busyTransactions.removeAll()
+    }
+
+    /// Processes the rejected transactions one at a time, newest first: once the backend has the
+    /// latest period, the earlier ones are already tracked and are finished without an upload.
+    @MainActor
+    internal static func scheduleBusyTransactions() {
+        guard !busyTransactions.isEmpty, busyTransactionsTask == nil else { return }
+        busyTransactionsTask = Task { @MainActor in
+            while ApphudInternal.shared.submittingTransaction == nil,
+                  let next = busyTransactions.values.max(by: { $0.transaction.purchaseDate < $1.transaction.purchaseDate }) {
+                busyTransactions[next.transaction.id] = nil
+                await processTransaction(next.transaction, jws: next.jws, automatic: true)
+            }
+            busyTransactionsTask = nil
+        }
     }
 
     /// True while a submission for this transaction is in flight (used by tests and by
@@ -288,16 +348,68 @@ internal class ApphudAsyncStoreKit {
     }
     #endif
 
+    // MARK: - Purchase answered with an old transaction
+
+    /// Every transaction of the subscription the device has now. Compared by id, so the device clock
+    /// plays no part. Empty for other product types: an unfinished consumable is a purchase to deliver.
+    private static func knownTransactionIDs(of product: Product) async -> Set<UInt64> {
+        guard product.type == .autoRenewable else { return [] }
+        var ids = Set<UInt64>()
+        for await result in StoreKit.Transaction.all where result.unsafePayloadValue.productID == product.id {
+            ids.insert(result.unsafePayloadValue.id)
+        }
+        for await result in StoreKit.Transaction.unfinished where result.unsafePayloadValue.productID == product.id {
+            ids.insert(result.unsafePayloadValue.id)
+        }
+        return ids
+    }
+
+    /// The transaction in `result` when it is an ended period the device had before the purchase.
+    @MainActor
+    private static func oldTransaction(in result: Product.PurchaseResult, knownBefore: Set<UInt64>) -> VerificationResult<StoreKit.Transaction>? {
+        guard case .success(let verification) = result, case .verified(let transaction) = verification,
+              ApphudOldTransaction.isOld(id: transaction.id, knownBefore: knownBefore, expirationDate: transaction.expirationDate,
+                                         revocationDate: transaction.revocationDate, now: ApphudInternal.shared.transactionNow()) else { return nil }
+        return verification
+    }
+
+    /// Submits and finishes the returned transaction and the product's other unfinished ones, newest
+    /// first. Returns the first error: that transaction stays unfinished and would come back.
+    @MainActor
+    private static func processOldTransactions(of product: Product, returned: VerificationResult<StoreKit.Transaction>) async -> Error? {
+        var left = [returned.unsafePayloadValue.id: returned]
+        for await result in StoreKit.Transaction.unfinished {
+            if case .verified(let transaction) = result, transaction.productID == product.id { left[transaction.id] = result }
+        }
+        for result in left.values.sorted(by: { $0.unsafePayloadValue.purchaseDate > $1.unsafePayloadValue.purchaseDate }) {
+            if let error = await processWhenIdle(result.unsafePayloadValue, jws: result.jwsRepresentation) { return error }
+        }
+        return nil
+    }
+
+    /// Processes a transaction the purchase waits for. When another receipt upload is running, waits for
+    /// it to end instead of failing the purchase.
+    @MainActor
+    private static func processWhenIdle(_ transaction: StoreKit.Transaction, jws: String?, fromScreen: Bool = false) async -> Error? {
+        let start = Date()
+        while true {
+            let error = await processTransaction(transaction, jws: jws, fromScreen: fromScreen)
+            guard (error as? ApphudError)?.code == APPHUD_RECEIPT_UPLOAD_BUSY, Date().timeIntervalSince(start) < 15 else { return error }
+            try? await Task.sleep(nanoseconds: 200_000_000)
+        }
+    }
+
     // MARK: - Purchase of the active subscription
 
     /// The product's subscription as it is on the device now, when it is active and this
     /// product's latest transaction; `nil` for anything else (no purchase yet, expired,
     /// revoked, not an auto-renewable subscription).
+    @MainActor
     static func activeSubscriptionState(for product: Product) async -> ApphudActiveSubscriptionState? {
         guard product.type == .autoRenewable,
               case .verified(let transaction)? = await StoreKit.Transaction.latest(for: product.id),
               transaction.revocationDate == nil, !transaction.isUpgraded,
-              let expirationDate = transaction.expirationDate, expirationDate > Date(),
+              let expirationDate = transaction.expirationDate, expirationDate > ApphudInternal.shared.transactionNow(),
               let statuses = try? await product.subscription?.status,
               let status = statuses.first(where: { $0.transaction.unsafePayloadValue.originalID == transaction.originalID }),
               case .verified(let renewalInfo) = status.renewalInfo else {
@@ -321,6 +433,16 @@ internal class ApphudAsyncStoreKit {
             guard Date().timeIntervalSince(start) < wait else { return false }
             try? await Task.sleep(nanoseconds: 1_000_000_000)
         }
+    }
+}
+
+/// Tells an ended subscription period StoreKit returned again from a purchase.
+enum ApphudOldTransaction {
+    static func isOld(id: UInt64, knownBefore: Set<UInt64>, expirationDate: Date?, revocationDate: Date?, now: Date) -> Bool {
+        guard knownBefore.contains(id) else { return false }
+        if revocationDate != nil { return true }
+        guard let expirationDate else { return false }
+        return expirationDate <= now
     }
 }
 
