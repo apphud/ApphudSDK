@@ -393,6 +393,9 @@ options = extraOptions ∪ .appAccountToken(ApphudStoreKitWrapper.appAccountToke
         ∪ .billingPlanType(.monthly) on iOS 26.4+ when commitmentPlan && isCommitmentPlanSupported()
 LoggerService.paywallCheckoutInitiated → event paywall_checkout_initiated
 product.purchase(options:)   (visionOS: purchase(confirmIn: scene, options:))
+  ├─> .success(.verified(trx)), trx an ended period the device had before the purchase
+  │       → process it and the product's other unfinished transactions, then purchase once more;
+  │         a failed upload, or an old transaction again (APPHUD_OLD_TRANSACTION_RETURNED), is an error
   ├─> .success(.verified(trx))   → processTransaction(trx, jws: verificationResult.jwsRepresentation)
   │       submission error (if any) becomes result.error; transaction stays unfinished for redelivery
   ├─> .success(.unverified)      → error "failed StoreKit verification", setNeedToCheckTransactions,
@@ -427,7 +430,9 @@ transaction (direct purchase call or `Transaction.updates`) owns it: it runs
 `ApphudInternal.handleTransactionResult` and calls `transaction.finish()` **only when the
 submission returned no error**; any later arrival for the same id awaits that task
 instead of duplicating the upload. `isProcessing(transactionID:)` lets the SK1 observer
-see an in-flight id.
+see an in-flight id. A transaction rejected because another receipt upload is running
+(`APPHUD_RECEIPT_UPLOAD_BUSY`) is kept in `busyTransactions` and processed when that upload ends:
+left unfinished, it would answer the next purchase of its product and no payment sheet would show.
 
 `handleTransactionResult(_ transaction: StoreKit.Transaction, jws:fromScreen:) -> Error?`
 (`+Purchase.swift`; `handleTransaction` is the `Bool` wrapper) returns nil when nothing

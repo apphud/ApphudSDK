@@ -320,7 +320,7 @@ extension ApphudInternal {
         // whether the transaction may be finished, so report "not handled" here.
         if await self.submittingTransaction == String(transactionId) {
             apphudLog("Already submitting the same transaction id \(transactionId), skipping", logLevel: .debug)
-            return ApphudError(message: "Transaction \(transactionId) is already being submitted")
+            return ApphudError(message: "Transaction \(transactionId) is already being submitted", code: APPHUD_RECEIPT_UPLOAD_BUSY)
         }
 
         // use original transaction id to compare if already tracked
@@ -661,7 +661,7 @@ extension ApphudInternal {
                 apphudLog(message)
                 // Re-attempt shortly instead of waiting for StoreKit to redeliver.
                 setNeedToCheckTransactions()
-                await MainActor.run { callback?(ApphudError(message: message)) }
+                await MainActor.run { callback?(ApphudError(message: message, code: APPHUD_RECEIPT_UPLOAD_BUSY)) }
             } else {
                 apphudLog("Already submitting some receipt (\(inFlight)), this caller will receive its result")
             }
@@ -860,6 +860,7 @@ extension ApphudInternal {
         submittingReceiptRestore = false
         let callbacks = submitReceiptCallbacks
         submitReceiptCallbacks.removeAll()
+        ApphudAsyncStoreKit.scheduleBusyTransactions()
         return callbacks
     }
 

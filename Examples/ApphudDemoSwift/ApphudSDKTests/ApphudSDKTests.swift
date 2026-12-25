@@ -812,9 +812,12 @@ final class ApphudSDKTests: XCTestCase {
         queue.add(capture)
         addTeardownBlock { @MainActor in
             // Each purchase of the test leaves its own legacy queue twin.
-            queue.transactions.filter { $0.transactionState == .purchased }.forEach { queue.finishTransaction($0) }
+            // They can arrive after the purchase has returned, so finish them until none is left.
+            let drained = await self.waitUntil {
+                queue.transactions.filter { $0.transactionState == .purchased }.forEach { queue.finishTransaction($0) }
+                return queue.transactions.isEmpty
+            }
             session.removeTestTransactions()
-            let drained = await self.waitUntil { queue.transactions.isEmpty }
             XCTAssertTrue(drained)
             queue.remove(capture)
             queue.add(ApphudStoreKitWrapper.shared)
@@ -872,6 +875,134 @@ final class ApphudSDKTests: XCTestCase {
 
         XCTAssertNil(error)
         XCTAssertEqual(subscriptionSubmits().count, 0, "the backend already has this period")
+    }
+
+    // MARK: 11. Old periods of the subscription are processed and never pass for a purchase
+
+    // StoreKitTest does not list ended periods in `Transaction.unfinished` reliably, so these tests keep
+    // the transactions they create and check which ones the backend acknowledged: that authorises `finish()`.
+
+    /// The App Store answers a purchase with an unfinished ended period and shows no payment sheet.
+    /// StoreKitTest always purchases, so the first answer is replaced.
+    @MainActor
+    func test11aPurchaseAnsweredWithAnOldPeriodPurchasesAgain() async throws {
+        let (old, answers) = try await answerPurchasesWithAnEndedPeriod(times: 1)
+
+        let result = await purchaseWeekly()
+
+        let id = try XCTUnwrap(result.transactionV2?.id)
+        XCTAssertNotEqual(id, old, "the result is the new purchase")
+        XCTAssertNil(result.error)
+        XCTAssertTrue(result.success)
+        XCTAssertEqual(answers.count, 2, "one old answer, one purchase")
+        XCTAssertEqual(subscriptionSubmits().map { $0.body["transaction_id"] as? String }, [String(old), String(id)])
+        XCTAssertTrue(ApphudInternal.shared.lastUploadedTransactions.contains(old), "it will not answer the next purchase")
+    }
+
+    @MainActor
+    func test11bRepeatedOldAnswerIsAnError() async throws {
+        let (_, answers) = try await answerPurchasesWithAnEndedPeriod(times: .max)
+
+        let result = await purchaseWeekly()
+
+        XCTAssertEqual((result.error as? ApphudError)?.code, APPHUD_OLD_TRANSACTION_RETURNED)
+        XCTAssertFalse(result.success)
+        XCTAssertEqual(answers.count, 2, "no endless repeats")
+    }
+
+    @MainActor
+    func test11cOldPeriodTheBackendRejectsFailsThePurchase() async throws {
+        let (old, answers) = try await answerPurchasesWithAnEndedPeriod(times: .max)
+        ApphudStubURLProtocol.subscriptionsFailureStatus = 422
+
+        let result = await purchaseWeekly()
+
+        XCTAssertNotNil(result.error)
+        XCTAssertFalse(result.success)
+        XCTAssertEqual(answers.count, 1, "no purchase while the old period would come back")
+        XCTAssertFalse(ApphudInternal.shared.lastUploadedTransactions.contains(old), "not acknowledged, so not finished")
+    }
+
+    /// Renewals StoreKit delivers together at launch, while only one receipt upload runs at a time.
+    @MainActor
+    func test11dRenewalsDeliveredTogetherAreAllProcessed() async throws {
+        let session = try await prepareWeeklyScenario()
+        try session.buyProduct(productIdentifier: ApphudTestConstants.weeklyProductId)
+        var delivered = [try await latestWeeklyResult(otherThan: nil)]
+        for _ in 0..<3 {
+            try session.forceRenewalOfSubscription(productIdentifier: ApphudTestConstants.weeklyProductId)
+            delivered.append(try await latestWeeklyResult(otherThan: delivered.last?.unsafePayloadValue.id))
+        }
+        let sdk = ApphudInternal.shared
+        ApphudStubURLProtocol.reset()
+        ApphudStubURLProtocol.subscriptionsResponseDelay = 0.3
+
+        delivered.forEach { ApphudAsyncStoreKit.shared.transactionsListener.handle(updatedTransaction: $0) }
+
+        let ids = Set(delivered.map { $0.unsafePayloadValue.id })
+        XCTAssertEqual(ids.count, 4, "precondition")
+        let processed = await waitUntil { ids.isSubset(of: Set(sdk.lastUploadedTransactions)) }
+        XCTAssertTrue(processed, "processed \(sdk.lastUploadedTransactions) of \(ids.sorted())")
+    }
+
+    private final class PurchaseAnswers { var count = 0 }
+
+    @MainActor
+    private func purchaseWeekly() async -> ApphudPurchaseResult {
+        await withCheckedContinuation { continuation in
+            ApphudInternal.shared.purchase(productId: ApphudTestConstants.weeklyProductId, product: nil,
+                                           validate: true, purchasingFromScreen: false) { continuation.resume(returning: $0) }
+        }
+    }
+
+    @MainActor
+    private func prepareWeeklyScenario() async throws -> SKTestSession {
+        let session = try XCTUnwrap(Self.storeKitSession)
+        session.removeTestTransactions()
+        await startSDKIfNeeded()
+        let sdk = ApphudInternal.shared
+        let settled = await waitUntil { !sdk.isRegisteringUser && sdk.submittingTransaction == nil }
+        XCTAssertTrue(settled)
+        let savedUser = sdk.currentUser
+        addTeardownBlock { @MainActor in sdk.currentUser = savedUser }
+        await pauseAutomaticDelivery(session)
+        sdk.lastUploadedTransactions = []
+        return session
+    }
+
+    /// An ended, unfinished period the backend has not seen; the first `times` purchases return it.
+    @MainActor
+    private func answerPurchasesWithAnEndedPeriod(times: Int) async throws -> (UInt64, PurchaseAnswers) {
+        let session = try await prepareWeeklyScenario()
+        try session.buyProduct(productIdentifier: ApphudTestConstants.weeklyProductId)
+        let old = try await latestWeeklyResult(otherThan: nil)
+        try session.expireSubscription(productIdentifier: ApphudTestConstants.weeklyProductId)
+        // StoreKitTest may keep serving the first expiration date, so the SDK's clock passes it.
+        let sdk = ApphudInternal.shared
+        let savedClock = sdk.transactionNow
+        addTeardownBlock { @MainActor in sdk.transactionNow = savedClock }
+        let expiration = try XCTUnwrap(old.unsafePayloadValue.expirationDate)
+        sdk.transactionNow = { max(Date(), expiration.addingTimeInterval(1)) }
+        // The SDK's own check at launch may have uploaded the period already.
+        let idle = await waitUntil { sdk.submittingTransaction == nil }
+        XCTAssertTrue(idle)
+        sdk.lastUploadedTransactions = []
+        ApphudStubURLProtocol.reset()
+
+        let answers = PurchaseAnswers()
+        let purchase = ApphudAsyncStoreKit.shared.startPurchase
+        ApphudAsyncStoreKit.shared.startPurchase = { product, scene, options in
+            answers.count += 1
+            return answers.count <= times ? .success(old) : try await purchase(product, scene, options)
+        }
+        addTeardownBlock { @MainActor in ApphudAsyncStoreKit.shared.startPurchase = purchase }
+        return (old.unsafePayloadValue.id, answers)
+    }
+
+    private func latestWeeklyResult(otherThan id: UInt64?) async throws -> VerificationResult<StoreKit.Transaction> {
+        _ = try await latestWeekly(otherThan: id)
+        let latest = await StoreKit.Transaction.latest(for: ApphudTestConstants.weeklyProductId)
+        return try XCTUnwrap(latest)
     }
 
     /// A finished weekly subscription bought outside the SDK, with automatic delivery paused.
