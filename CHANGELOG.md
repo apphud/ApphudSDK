@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.9.1
+
+- Buying an expired subscription again now shows the payment sheet on the first call. Before, StoreKit 2 could answer the purchase with an old unfinished renewal and show no sheet, and the SDK reported it as a purchase, so `purchase()` returned without an error while nothing was bought. The SDK now sends such renewals to Apphud, finishes them and purchases again. If an old renewal cannot be sent, the purchase returns that error. If StoreKit returns an old transaction again, it returns the new `APPHUD_OLD_TRANSACTION_RETURNED` (-988).
+- Renewals that arrive together, for example at launch, are now all processed. Before, those that arrived while another one was being sent stayed unfinished until the next launch.
+
 ## 4.9.0
 
 - Web paywalls are now supported. A web paywall is a page that Apphud hosts, where the user pays with Stripe or Paddle. Use `ApphudPlacement.isWebPaywall` to recognize one. Open it in the default browser with `Apphud.showWebPaywall(placementIdentifier:debug:)` or `showWebPaywall(placement:debug:)`, or get the address with `Apphud.webPaywallURL(placement:debug:)` and open it yourself. Do not open it in a web view: Apple Pay does not work there. The page sends its own paywall events, so the SDK does not send `paywall_shown` for it. For an hour after it builds the address, the SDK refreshes the customer each time the app becomes active, so the purchase shows even when the user comes back without the return link.

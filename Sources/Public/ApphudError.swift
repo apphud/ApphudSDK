@@ -24,6 +24,11 @@ public let APPHUD_PAYWALL_LOAD_TIMEOUT: Int = -994
 /// The purchase was for the subscription that is already active on the device and StoreKit
 /// returned it unchanged: no promotional offer was applied and auto-renew was not re-enabled.
 public let APPHUD_SUBSCRIPTION_ALREADY_ACTIVE: Int = -990
+/// StoreKit answered the purchase with an old transaction again, after the SDK had processed it:
+/// nothing was bought and the payment sheet was not shown.
+public let APPHUD_OLD_TRANSACTION_RETURNED: Int = -988
+/// Another receipt upload was running, so this transaction was not submitted yet.
+internal let APPHUD_RECEIPT_UPLOAD_BUSY: Int = -989
 
 public class ApphudError: NSError, @unchecked Sendable {
 
